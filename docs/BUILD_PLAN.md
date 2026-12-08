@@ -22,7 +22,16 @@ Each phase lists what to build and the tests that close it. Tests under `tests/u
 - Diverters: prototype from the T-split and Y-split track pieces, with each exit as its own driven surface, and `route` selecting which exit surface runs. If that does not route items reliably, prototype a pusher (a kinematic paddle) and report both results.
 - Buffers (`sim/machines/buffers.py`): a belt split into zones, each holding at most one item, sensed by zone overlap queries; a zone advances only when the one ahead is free. Capacity is the zone count; a full buffer reports blocked upstream.
 - Items: `Source` dumps piles or streams boxes from a seeded size and mass distribution at a set arrival rate; `Sink` removes and counts them. Set physics material friction as the conveyor docs require.
+- Items (see "Items" in `CLAUDE.md`): procedural generators for boxes, flat packs and poly bags at `rigid` and `jointed` fidelity. `Source` spawns a seeded mix of kinds at a set arrival rate.
+- `scripts/import_mesh.py`, `scripts/download_assets.py`, and `assets/manifest.yaml`, as in `CLAUDE.md`.
+- One test that puts a PhysX deformable on a running belt, to check whether it still sinks through in 6.2. Report the result. If it sinks, do not build deformable items for belts.
 - **Accept:** on a straight belt at 0.5 m/s, a box travels from source to sink in the expected time within 10%. On a 90° curve, 50 boxes in a row all arrive. A diverter set to alternate exits sends 50 boxes 25/25. With the belt disabled, boxes stay within 1 cm. A 4-zone buffer whose exit is stopped holds 4 boxes, one per zone, and blocks the belt feeding it. Runs headless at real-time factor of at least 1 on the GPU machine for a 5-cell layout.
+- **Accept (items):**
+  - 50 mixed items (boxes, flat packs, poly bags) in a row all arrive around a 90° curve;
+  - a run of 200 items for each kind and fidelity reports items simulated per wall-clock second;
+  - Poly Haven's Cardboard Box 01 imports, scales to three sizes, and rides a belt from source to sink, and its manifest entry records the source and license;
+  - the same seed gives the same sequence of item kinds, sizes, and masses;
+  - a unit test (no GPU) checks that the manifest contains only CC0 or CC BY entries.
 
 ### Phase 3. Robots
 - `registry.py` robot entries: name, asset path (from the 6.2 robot catalog; prefer `Isaac/Robots_Multiphysics/...` entries marked validated), joint names, home pose, gripper type, mounting offset. Start with UR20 (the cell's robot; its USD has no `tool0`, the tool frame is `wrist_3_link/flange`), UR10e, Franka, and one user-supplied robot imported from URDF to prove the path for custom robots.
@@ -86,6 +95,7 @@ Each phase lists what to build and the tests that close it. Tests under `tests/u
 4. Recording format: Zarr, HDF5, or Parquet?
 5. GPU-parallel training (the Isaac Lab adapter), or many headless processes for data generation?
 6. Which machine runs `tests/sim`: a workstation, a lab server, or a cloud GPU?
+7. Item mix and size ranges: are there real proportions of boxes, flat packs, and poly bags, with size and weight ranges, from a site, or should the defaults stay generic?
 
 ## Sources
 
@@ -97,3 +107,9 @@ Each phase lists what to build and the tests that close it. Tests under `tests/u
 - [Isaac Sim cloner (6.2)](https://docs.isaacsim.omniverse.nvidia.com/6.2.0/py/source/extensions/isaacsim.core.cloner/docs/index.html)
 - [Isaac Sim license FAQ](https://docs.isaacsim.omniverse.nvidia.com/6.2.0/common/license-faq.html)
 - [Isaac Lab release notes](https://docs.nvidia.com/isaaclab/references/release-notes), [Isaac Lab conveyors](https://isaac-sim.github.io/IsaacLab/main/source/how-to/conveyors.html), and the [forum report on surface-velocity belts under Isaac Lab cloning](https://forums.developer.nvidia.com/t/isaac-lab-collision-fails-on-conveyor-surface-velocity-in-interactivescenecfg-teleoperation-task/359980)
+- [Omniverse downloadable content packs](https://docs.omniverse.nvidia.com/usd/latest/usd_content_samples/downloadable_packs.html)
+- [Isaac Sim 6.2 static assets tutorial](https://docs.isaacsim.omniverse.nvidia.com/6.2.0/assets/asset_utilities/tutorial_static_assets.html)
+- [Isaac Lab 3.0: importing a new asset](https://isaac-sim.github.io/IsaacLab/v3.0.0/source/how-to/import_new_asset.html)
+- [Objaverse dataset card](https://huggingface.co/datasets/allenai/objaverse/blob/main/README.md)
+- [Zenodo record 8032203](https://zenodo.org/record/8032203)
+- [Forum: deformables do not collide with surface-velocity belts](https://forums.developer.nvidia.com/t/deformable-meshes-dont-collide-with-kinematics-objects-with-surface-velocity/334693)

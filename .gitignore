@@ -27,6 +27,7 @@ runs/
 *.usdc
 *.usdz
 assets_mirror/
+assets/cache/
 
 # Kit logs and caches
 kit/
