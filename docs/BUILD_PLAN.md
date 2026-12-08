@@ -20,12 +20,11 @@ Each phase lists what to build and the tests that close it. Tests under `tests/u
 - Build conveyors from Isaac Sim's track assets (`Isaac/Props/Conveyors`, the Conveyor Track Builder dataset), driven through `create_conveyor_belt(stage, conveyor_prim)` from `isaacsim.asset.gen.conveyor`. That function wires an action graph with the `IsaacConveyor` node and applies `RigidBodyAPI`, `CollisionAPI`, and `PhysxSurfaceVelocityAPI` to the belt prim. Node inputs include `velocity`, `direction`, `enabled`, and `curved`.
 - Keep belt driving behind one class (`sim/conveyors.py::BeltDrive`) so it can switch between the OmniGraph node and writing surface velocity directly. Pick whichever passes the tests below in headless stepping, and report why.
 - Diverters: prototype from the T-split and Y-split track pieces, with each exit as its own driven surface, and `route` selecting which exit surface runs. If that does not route items reliably, prototype a pusher (a kinematic paddle) and report both results.
-- Buffers (`sim/machines/buffers.py`): a belt split into zones, each holding at most one item, sensed by zone overlap queries; a zone advances only when the one ahead is free. Capacity is the zone count; a full buffer reports blocked upstream.
 - Items: `Source` dumps piles or streams boxes from a seeded size and mass distribution at a set arrival rate; `Sink` removes and counts them. Set physics material friction as the conveyor docs require.
 - Items (see "Items" in `CLAUDE.md`): procedural generators for boxes, flat packs and poly bags at `rigid` and `jointed` fidelity. `Source` spawns a seeded mix of kinds at a set arrival rate.
 - `scripts/import_mesh.py`, `scripts/download_assets.py`, and `assets/manifest.yaml`, as in `CLAUDE.md`.
 - One test that puts a PhysX deformable on a running belt, to check whether it still sinks through in 6.2. Report the result. If it sinks, do not build deformable items for belts.
-- **Accept:** on a straight belt at 0.5 m/s, a box travels from source to sink in the expected time within 10%. On a 90° curve, 50 boxes in a row all arrive. A diverter set to alternate exits sends 50 boxes 25/25. With the belt disabled, boxes stay within 1 cm. A 4-zone buffer whose exit is stopped holds 4 boxes, one per zone, and blocks the belt feeding it. Runs headless at real-time factor of at least 1 on the GPU machine for a 5-cell layout.
+- **Accept:** on a straight belt at 0.5 m/s, a box travels from source to sink in the expected time within 10%. On a 90° curve, 50 boxes in a row all arrive. A diverter set to alternate exits sends 50 boxes 25/25. With the belt disabled, boxes stay within 1 cm. Runs headless at real-time factor of at least 1 on the GPU machine for a 5-cell layout.
 - **Accept (items):**
   - 50 mixed items (boxes, flat packs, poly bags) in a row all arrive around a 90° curve;
   - a run of 200 items for each kind and fidelity reports items simulated per wall-clock second;
@@ -46,8 +45,8 @@ Each phase lists what to build and the tests that close it. Tests under `tests/u
 ### Phase 5. Controller interface and runtime
 - `control/interface.py` and `control/runtime.py` as in `CLAUDE.md`. Per-controller control periods, action holding, observation and action specs per machine kind, `ctx.neighbors`, opt-in privileged state.
 - Example controllers: constant-speed belt, round-robin diverter, random actions.
-- The standard central controller (`control/central/`, pure Python): each tick, a minimum-cost flow of items through the layout graph over transit time (`networkx` min-cost flow on a time-expanded graph), from privileged state, turned into robot pick assignments, belt and buffer speeds, and diverter routes. A scripted pick-and-place layer executes each robot's assignment: move above the item, suction on until attached, move to the place point on its output belt, suction off; no timers, idle when nothing is assigned. Tested first on a fake world with no GPU.
-- **Accept:** the singulation example (pile source, trunk belt, buffers, two diverters, two two-arm cells) runs for 5 simulated minutes under the central controller and every package reaches a sink singulated (alone in its place slot). On a fake world the central controller's flow matches a hand-computed optimum on a two-cell layout. Swapping the scripted robot controller for a random-action controller requires changing one line and no layout change. One controller attached to all robots receives a dict keyed by `machine_id`. A unit test with a fake `World` checks control periods and action holding with no GPU.
+- The standard central controller (`control/central/`, pure Python): each tick, a minimum-cost flow of items through the layout graph over transit time (`networkx` min-cost flow on a time-expanded graph, in `control/flow.py`, which Phase 7b's central replanner reuses), from privileged state, turned into robot pick assignments, belt and buffer speeds, and diverter routes. A scripted pick-and-place layer executes each robot's assignment: move above the item, suction on until attached, move to the place point on its output belt, suction off; no timers, idle when nothing is assigned. Tested first on a fake world with no GPU.
+- **Accept:** the singulation example (pile source, trunk belt, two diverters, two two-arm cells) runs for 5 simulated minutes under the central controller and every package reaches a sink singulated (alone in its place slot). On a fake world the central controller's flow matches a hand-computed optimum on a two-cell layout. Swapping the scripted robot controller for a random-action controller requires changing one line and no layout change. One controller attached to all robots receives a dict keyed by `machine_id`. A unit test with a fake `World` checks control periods and action holding with no GPU.
 
 ### Phase 6. Sensors, metrics, recording
 - Photo eyes (raycast beam) and zone sensors; metrics (throughput per sink, items in transit, per-machine utilization, item dwell time).
@@ -55,8 +54,21 @@ Each phase lists what to build and the tests that close it. Tests under `tests/u
 - **Accept:** a photo eye counts 50 of 50 passing boxes. A recorded episode reloads and replays the same actions to the same item counts with the same seed.
 
 ### Phase 7. Fault hooks
-- `faults/`: reduced joint position limits (lock = zero width), reduced joint velocity, worn suction cup, failed suction cup, belt slowdown and stop, buffer zone blocked, diverter stuck. Scheduled, random at a faulted share of time (seeded), or event-triggered; each lasts until repair after a worker wait. Per-controller visibility. Faults are recorded.
+- `faults/`: reduced joint position limits (lock = zero width), reduced joint velocity, worn suction cup, failed suction cup, belt slowdown and stop, diverter stuck. Scheduled, random at a faulted share of time (seeded), or event-triggered. Repair times and fail modes come in Phase 7b; until then a fault lasts until it is cleared. Per-controller visibility. Faults are recorded.
 - **Accept:** a locked joint holds its angle within 0.01 rad while the controller commands motion. A slowed belt measures the set speed within 5%. A stuck diverter routes 50 of 50 boxes to one exit. Running with faults hidden from a controller gives it the same observation keys as without faults.
+
+### Phase 7b. Plant fault handling
+Build items 1 to 5 of "Plant fault handling" in `CLAUDE.md`: repair and fail modes, buffers, spare machines, central replanning, and the `plant_convention` preset. Needs the runtime (Phase 5), sensors (Phase 6), and faults (Phase 7). Nothing may assume package singulation; everything works on any layout graph.
+- **Accept:**
+  - Repair: a frozen robot is locked out (no motion under commanded actions) and restored within one control period of its `repair_time`. An `active` fault keeps the machine working under its limits for the same period.
+  - Buffer: with the downstream machine stopped for 30 s, a 6-zone buffer fills to 6 items with no two items in contact, blocks its upstream machine once full, and releases in FIFO order on restart with no items lost. Blocking and starving times are recorded.
+  - Spare: after a covered robot faults, the spare starts working within `switchover_time` plus one control period, and throughput recovers to at least 90% of fault-free within 60 s. The spare's controller is never called while it is on standby, and it returns to standby on repair.
+  - Central replanning:
+    - a unit test (no GPU) checks the flow solver and the conversion from flows to setpoints on a hand-built graph with a known maximum flow;
+    - with no faults, the replanner's diverter splits equal the fault-free maximum-flow splits;
+    - after a robot fault, every affected setpoint changes within `detection_delay_s` plus one replanning period, and with `degraded_capacity="remove"` the faulted cell receives no items until repair.
+  - Preset: `plant_convention` on `branched(8)` runs for 10 simulated minutes with random faults and repairs, and every part can be switched off without code changes. (A phase-acceptance script under `scripts/accept/`; `tests/sim` keeps a short version.)
+  - Determinism: the same seed gives the same fault, repair, switchover, and setpoint sequence.
 
 ### Phase 8 (optional). Adapters and scale
 - Gymnasium single-agent and PettingZoo parallel multi-agent wrappers around `Runtime`.
@@ -88,7 +100,6 @@ Each phase lists what to build and the tests that close it. Tests under `tests/u
 
 ## Open questions
 
-0. Buffers: are they zone-accumulation belts as defined in CLAUDE.md, or something else?
 
 2. Which robots ship in the registry first? UR10e and Franka are planned; SO-101 would come in through URDF.
 3. Diverter physics: switchable split belts, a pusher paddle, or both?
@@ -96,6 +107,7 @@ Each phase lists what to build and the tests that close it. Tests under `tests/u
 5. GPU-parallel training (the Isaac Lab adapter), or many headless processes for data generation?
 6. Which machine runs `tests/sim`: a workstation, a lab server, or a cloud GPU?
 7. Item mix and size ranges: are there real proportions of boxes, flat packs, and poly bags, with size and weight ranges, from a site, or should the defaults stay generic?
+8. Plant parameters: are there real values for repair times, switchover times, buffer sizes, and replanning periods from a site, or should the defaults be generic and swept?
 
 ## Sources
 
