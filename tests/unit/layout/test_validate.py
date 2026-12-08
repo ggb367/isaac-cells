@@ -76,3 +76,18 @@ def test_error_lists_every_issue() -> None:
     with pytest.raises(LayoutError) as err:
         check(layout)
     assert len(err.value.issues) >= 4
+
+
+def test_curve_ports_and_snapping() -> None:
+    import math
+
+    b = belt_line(1)
+    b.attach(mk.curve("turn", 1.0, math.pi / 2, 0.9), mk.ENTRY, "belt_0", mk.EXIT)
+    layout = b.build()
+    layout.connections = [c for c in layout.connections if c.to_machine != "sink"]
+    sink = layout.machine("sink")
+    sink.pose = layout.machine("turn").port_pose(mk.EXIT) @ sink.port(mk.ENTRY).pose.inverse()
+    layout.connections.append(ConnectionSpec("turn", "sink", mk.EXIT, mk.ENTRY))
+    assert validate(layout) == []
+    out = layout.machine("turn").port_pose(mk.EXIT)
+    assert abs(out.yaw - math.pi / 2) < 1e-9

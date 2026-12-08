@@ -43,6 +43,53 @@ def conveyor(
     )
 
 
+def curve(
+    machine_id: str,
+    radius: float,
+    angle: float,
+    width: float,
+    *,
+    asset: str = "conveyor/curve",
+    speed: float = 0.3,
+    max_speed: float = 0.6,
+    **params: Any,
+) -> MachineSpec:
+    """A belt turning through ``angle`` (rad, positive = left) at centreline ``radius``.
+
+    The origin is the centre of the arc; items enter heading local +x and leave heading ``angle``.
+    """
+    if not 0 < abs(angle) <= math.pi:
+        raise ValueError("curve angle must be in (0, pi] in magnitude")
+    side = math.copysign(radius, angle)
+    entry = Pose(0.0, -side, 0.0, 0.0)
+    exit_ = Pose(0.0, 0.0, 0.0, angle) @ entry
+    xs, ys = [], []
+    for k in range(33):  # the band's extent, sampled along the arc
+        a = angle * k / 32
+        for r in (radius - width / 2, radius + width / 2):
+            p = Pose(0.0, 0.0, 0.0, a) @ Pose(0.0, -math.copysign(r, angle))
+            xs.append(p.x)
+            ys.append(p.y)
+    return MachineSpec(
+        machine_id,
+        "conveyor",
+        asset,
+        Pose(),
+        params={
+            "radius": radius,
+            "angle": angle,
+            "width": width,
+            "speed": speed,
+            "max_speed": max_speed,
+            **params,
+        },
+        ports=[PortSpec(ENTRY, "entry", entry), PortSpec(EXIT, "exit", Pose(exit_.x, exit_.y, 0.0, angle))],
+        footprint=Footprint(
+            max(xs) - min(xs), max(ys) - min(ys), (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
+        ),
+    )
+
+
 def buffer(
     machine_id: str,
     n_zones: int,

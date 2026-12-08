@@ -52,8 +52,8 @@ class MachineSpec:
         return self.pose @ self.port(name).pose
 
     def centreline(self) -> tuple[tuple[float, float], tuple[float, float]] | None:
-        """For a belt (``conveyor`` or ``buffer``), its centreline end points in the layout frame."""
-        if self.kind not in BELT_KINDS or self.footprint is None:
+        """For a straight belt (``conveyor`` or ``buffer``), its centreline end points in the layout frame."""
+        if self.kind not in BELT_KINDS or self.footprint is None or "radius" in self.params:
             return None
         f = self.footprint
         half = f.length / 2
