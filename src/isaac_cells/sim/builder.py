@@ -1,0 +1,102 @@
+"""Build a ``LayoutSpec`` into the stage: every machine at ``/World/Layout/<machine_id>``.
+
+Each machine kind has a builder in ``BUILDERS``; kinds without one (robots until Phase 3, sensors until
+Phase 6) are listed in ``World.unbuilt``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from isaacsim.core.simulation_manager import SimulationManager
+
+from isaac_cells.items.sampler import ItemSampler
+from isaac_cells.layout.spec import LayoutSpec, MachineSpec
+from isaac_cells.registry import Registry
+
+from .config import SimConfig
+from .items.pool import ItemPool
+from .items.sink import Sink
+from .items.source import Source
+from .machines.conveyors import build_belt
+from .machines.diverters import build_diverter
+from .stage import LAYOUT_ROOT, new_stage, play
+from .world import World
+
+MachineBuilder = Callable[[World, MachineSpec, str], None]
+BUILDERS: Registry[MachineBuilder] = Registry("machine builder")
+
+
+@BUILDERS.register("conveyor")
+def _belt(world: World, spec: MachineSpec, path: str) -> None:
+    world.belts[spec.machine_id] = build_belt(world.stage, spec, path, world.cfg)
+
+
+BUILDERS.add("buffer", _belt)
+
+
+@BUILDERS.register("diverter")
+def _diverter(world: World, spec: MachineSpec, path: str) -> None:
+    world.diverters[spec.machine_id] = build_diverter(world.stage, spec, path, world.cfg)
+
+
+@BUILDERS.register("sink")
+def _sink(world: World, spec: MachineSpec, path: str) -> None:
+    world.sinks[spec.machine_id] = Sink(spec)
+
+
+@BUILDERS.register("source")
+def _source(world: World, spec: MachineSpec, path: str) -> None:
+    pass  # sources need the item pool; built after it
+
+
+def build(
+    layout: LayoutSpec,
+    cfg: SimConfig | None = None,
+    *,
+    seed: int = 0,
+    item_mix: Mapping[str, float] | None = None,
+    sources: Mapping[str, Mapping[str, Any]] | None = None,
+) -> World:
+    """Build ``layout`` on a new stage, start physics, and return the ``World``.
+
+    Each source spawns from its own ``ItemSampler`` seeded from ``seed`` and its index. ``sources`` overrides
+    a source's ``rate`` (items/min), ``arrival``, ``limit`` or ``mix`` by machine id; defaults come from the
+    source's ``params``.
+    """
+    cfg = cfg or SimConfig()
+    stage = new_stage(cfg)
+    world = World(stage, layout, cfg)
+    for spec in layout.machines:
+        if spec.kind in BUILDERS:
+            BUILDERS[spec.kind](world, spec, f"{LAYOUT_ROOT}/{spec.machine_id}")
+        else:
+            world.unbuilt.append(spec.machine_id)
+
+    source_specs = [m for m in layout.machines if m.kind == "source"]
+    settings = {m.machine_id: {**m.params, **(sources or {}).get(m.machine_id, {})} for m in source_specs}
+    mixes = {sid: s.get("mix", item_mix) for sid, s in settings.items()}
+    variants = sorted({v for mix in mixes.values() for v in (mix or ItemSampler().variants)})
+    world.pool = ItemPool(stage, variants, cfg) if source_specs else None
+    play()
+    world.steps_at_start = SimulationManager.get_num_physics_steps()
+    if world.pool is not None:
+        world.pool.start()
+    downstream = {c.from_machine: c.to_machine for c in layout.connections if c.by_ports}
+    for index, spec in enumerate(source_specs):
+        s = settings[spec.machine_id]
+        nxt = layout.machine(downstream[spec.machine_id])
+        assert world.pool is not None
+        world.sources[spec.machine_id] = Source(
+            spec,
+            world.pool,
+            ItemSampler(mixes[spec.machine_id], seed=seed * 1000 + index),
+            top_z=float(nxt.params.get("top_z", cfg.belt_top_z)),
+            rate=float(s.get("rate", 20.0)),
+            arrival=str(s.get("arrival", "interval")),
+            seed=seed * 1000 + index,
+            gap=cfg.spawn_gap,
+            limit=s.get("limit"),
+        )
+    return world

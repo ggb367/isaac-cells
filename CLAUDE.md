@@ -30,7 +30,7 @@ Build the core on **Isaac Sim's standalone Python workflow**, not on Isaac Lab. 
 
 - **Never guess an Isaac Sim API.** The API moves between releases (`omni.isaac.*` became `isaacsim.*`; `isaacsim.core.api` is being replaced by `isaacsim.core.experimental`; robot asset paths moved for 6.0). Before using a call, find it in the installed package (`python -c "import isaacsim, os; print(os.path.dirname(isaacsim.__file__))"`, then grep the extension sources) or in the 6.2 docs. Record each verified call in `docs/isaac_api_notes.md` with the doc link. Read `docs/isaac_lessons.md` (known Isaac Sim pitfalls) before each sim phase.
 - **All Isaac Sim imports live in `src/isaac_cells/sim/`.** Nothing in `items/`, `layout/`, `control/`, `faults/` or `record/` imports `isaacsim`, `omni`, or `pxr`. Those modules must import and unit-test on a machine with no GPU (enforced by `tests/unit/test_import_boundary.py`).
-- **`SimulationApp` is created once, before any other Isaac import**, in `sim/app.py`. Expose `launch(headless: bool, **kit_args)`.
+- **`SimulationApp` is created once, before any other Isaac import**, in `sim/app.py`. Expose `launch(headless: bool, **kit_args)`. `sim/__init__.py` and `sim/app.py` import without Isaac Sim; every other `sim/` module imports it at the top and is imported only after `launch()`.
 - **Do not commit NVIDIA assets.** Reference robots and conveyor pieces by path relative to the asset root (`get_assets_root_path()` or a user-configured local mirror). User-supplied robots come in as URDF/MJCF/USD paths.
 - **Deterministic by default:** fixed physics `dt`, seeded random generators passed explicitly, stable prim paths (`/World/Layout/<machine_id>`).
 - **One term per concept.** Use the glossary below in code, docs, and messages. Do not introduce synonyms.
@@ -241,6 +241,6 @@ Plants absorb faults in four ways. Each one is either a layout feature or a plug
 
 ## Open items Claude Code must report on, not decide silently
 
-- How diverters are built from Isaac Sim's split track pieces (see Phase 2).
-- Whether the conveyor OmniGraph node ticks reliably in the headless step loop, or whether belts should set surface velocity directly from Python.
+- How diverters are built: **decided (Phase 2)**: switchable split belts. The junction is one kinematic surface; each exit has its own surface motion and `route` selects which runs, after `switch_time`. 50 items alternate 25/25 with none lost.
+- OmniGraph vs direct surface velocity: **decided (Phase 2)**: `BeltDrive` writes `PhysxSurfaceVelocityAPI` directly (default). The `IsaacConveyor` node does not tick under raw physics stepping (`SimulationManager.step`), which headless data generation uses; it is kept as the `omnigraph` drive for `step_mode="app"` (GUI) runs.
 - Any robot in the registry whose asset path or articulation differs from the 6.2 docs.

@@ -78,3 +78,18 @@ reportMissingImports = "warning"
 reportMissingModuleSource = "none"
 venvPath = "."
 venv = ".venv"
+
+# The pxr stubs bundled with Isaac Sim declare Define()/Apply() and friends as returning None, and omit
+# PhysxSchema; relax only those two rules where USD is used.
+[[tool.pyright.executionEnvironments]]
+root = "src/isaac_cells/sim"
+reportOptionalMemberAccess = "none"
+reportAttributeAccessIssue = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "scripts/accept"
+reportOptionalMemberAccess = "none"
+reportAttributeAccessIssue = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "."

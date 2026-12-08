@@ -32,6 +32,11 @@ Each phase lists what to build and the tests that close it. Tests under `tests/u
   - the same seed gives the same sequence of item kinds, sizes, and masses;
   - a unit test (no GPU) checks that the manifest contains only CC0 or CC BY entries.
 
+- **Status (2026-12-08): done for belts, curves, diverters and boxes.** Items use NVIDIA's CubeBox props (21, 26, 42 cm) as box variants for now, by decision. Deferred within Phase 2: procedural flat packs and poly bags (rigid and jointed), `scripts/import_mesh.py`, `scripts/download_assets.py`, `assets/manifest.yaml` and its license test, the deformable-on-belt test, and the 200-item throughput runs. Results: `scripts/accept/phase2.py`.
+  - Belt drive: `surface_velocity` (direct `PhysxSurfaceVelocityAPI`) is the default; it works under raw physics stepping (3.5x to 6x real time headless). The OmniGraph `IsaacConveyor` backend ticks only in the Kit app loop (`step_mode="app"`).
+  - Diverters: switchable split belts (the junction surface's motion points at the routed exit, switched after `switch_time`), procedural so any width works. Belt colliders are built to spec size; NVIDIA track pieces are not used as visuals yet.
+  - Quick acceptance: `tests/sim/test_phase2.py` (about 30 s).
+
 ### Phase 3. Robots
 - `registry.py` robot entries: name, asset path (from the 6.2 robot catalog; prefer `Isaac/Robots_Multiphysics/...` entries marked validated), joint names, home pose, gripper type, mounting offset. Start with UR20 (the cell's robot; its USD has no `tool0`, the tool frame is `wrist_3_link/flange`), UR10e, Franka, and one user-supplied robot imported from URDF to prove the path for custom robots.
 - `sim/robots.py`: load, place on a mount, expose joint state and joint/gripper commands; a suction gripper (attach by fixed joint after continuous contact, with a success probability so worn cups can be faulted); `ee_pose` through a swappable IK backend (Isaac Sim's own kinematics solver as the default).

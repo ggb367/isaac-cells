@@ -30,7 +30,12 @@ def test_no_isaac_imports_outside_sim() -> None:
     assert {k: v for k, v in offenders.items() if v} == {}
 
 
+# Only these sim modules import without a running Isaac Sim app; the rest need launch() first.
+SIM_ENTRY = {"isaac_cells.sim", "isaac_cells.sim.app"}
+
+
 def test_every_module_imports_without_isaac() -> None:
-    # sim/ modules defer Isaac imports to call time, so they import here too.
     for mod in pkgutil.walk_packages([str(PKG_DIR)], prefix="isaac_cells."):
+        if mod.name.startswith("isaac_cells.sim.") and mod.name not in SIM_ENTRY:
+            continue
         importlib.import_module(mod.name)
