@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Block pushes that would fail CI. Enable once per clone: git config core.hooksPath .githooks
+exec "$(git rev-parse --show-toplevel)/scripts/ci_local.sh"

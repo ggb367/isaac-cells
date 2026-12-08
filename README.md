@@ -2,7 +2,7 @@
 
 Build robot work cells and multi-cell conveyor layouts procedurally in NVIDIA Isaac Sim, run them headless or with a GUI, and attach your own controllers (motion planners, scripted logic, learned policies) to any machine through one small interface. The main use is generating data: rollouts, logs, and labeled episodes from many layouts.
 
-Status: early development (Phase 0 of [the build plan](docs/BUILD_PLAN.md)).
+Status: early development (Phase 1 of [the build plan](docs/BUILD_PLAN.md): layouts as data).
 
 ## Install
 
@@ -39,6 +39,8 @@ src/isaac_cells/
 ```
 
 ## Tests
+
+Enable the pre-push hook once per clone, so a push runs CI's checks first: `git config core.hooksPath .githooks` (or run `scripts/ci_local.sh`).
 
 ```bash
 pytest tests/unit          # no GPU, no Isaac Sim

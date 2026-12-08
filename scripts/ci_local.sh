@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Run exactly what .github/workflows/ci.yml runs, in a fresh venv, before pushing.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+venv="$(mktemp -d)/venv"
+trap 'rm -rf "$(dirname "$venv")"' EXIT
+uv venv -q --python 3.12 "$venv"
+uv pip install -q --python "$venv" -e ".[dev]"
+"$venv/bin/ruff" check .
+"$venv/bin/ruff" format --check .
+"$venv/bin/pyright" src/isaac_cells/layout src/isaac_cells/control src/isaac_cells/faults src/isaac_cells/record
+"$venv/bin/pytest" -q tests/unit
+echo "CI checks passed"
