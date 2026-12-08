@@ -1,0 +1,331 @@
+schema_version: '0.1'
+metadata:
+  generator: line
+  seed: 0
+  args: {n_cells: 3}
+  cells:
+    c0: {template: pick_cell, robot: ur20, n_robots: 2, reach: 1.733, overlap: 0.0, band: 2.690039}
+    c1: {template: pick_cell, robot: ur20, n_robots: 2, reach: 1.733, overlap: 0.0, band: 2.690039}
+    c2: {template: pick_cell, robot: ur20, n_robots: 2, reach: 1.733, overlap: 0.0, band: 2.690039}
+  isaac_cells_version: 0.0.1
+machines:
+- machine_id: source
+  kind: source
+  asset: source
+  pose: {x: 0.0, y: 0.0, z: 0.0, yaw: 0.0}
+  footprint: {length: 0.2, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: out
+    direction: exit
+    pose: {x: 0.1, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c0_link
+  kind: conveyor
+  asset: conveyor/straight
+  pose: {x: 3.3, y: 0.0, z: 0.0, yaw: 0.0}
+  cell: c0
+  params: {length: 6.4, width: 0.9, speed: 0.3, max_speed: 0.6}
+  footprint: {length: 6.4, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -3.2, y: 0.0, z: 0.0, yaw: 0.0}
+  - name: out
+    direction: exit
+    pose: {x: 3.2, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c0_feed_1
+  kind: conveyor
+  asset: conveyor/straight
+  pose: {x: 8.07002, y: 0.0, z: 0.0, yaw: 0.0}
+  cell: c0
+  params: {length: 3.140039, width: 0.9, speed: 0.3, max_speed: 0.6}
+  footprint: {length: 3.140039, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -1.5700195, y: 0.0, z: 0.0, yaw: 0.0}
+  - name: out
+    direction: exit
+    pose: {x: 1.5700195, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c0_feed_2
+  kind: conveyor
+  asset: conveyor/straight
+  pose: {x: 10.985058, y: 0.0, z: 0.0, yaw: 0.0}
+  cell: c0
+  params: {length: 2.690039, width: 0.9, speed: 0.3, max_speed: 0.6}
+  footprint: {length: 2.690039, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -1.3450195, y: 0.0, z: 0.0, yaw: 0.0}
+  - name: out
+    direction: exit
+    pose: {x: 1.3450195, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c0_out_1
+  kind: conveyor
+  asset: conveyor/straight
+  pose: {x: 8.467529, y: 2.1857, z: 0.0, yaw: 0.0}
+  cell: c0
+  params: {length: 2.345019, width: 0.9, speed: 0.3, max_speed: 0.6}
+  footprint: {length: 2.345019, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: out
+    direction: exit
+    pose: {x: 1.1725095, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c0_out_2
+  kind: conveyor
+  asset: conveyor/straight
+  pose: {x: 10.985058, y: 2.1857, z: 0.0, yaw: 0.0}
+  cell: c0
+  params: {length: 2.690039, width: 0.9, speed: 0.3, max_speed: 0.6}
+  footprint: {length: 2.690039, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -1.3450195, y: 0.0, z: 0.0, yaw: 0.0}
+  - name: out
+    direction: exit
+    pose: {x: 1.3450195, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c0_sink
+  kind: sink
+  asset: sink
+  pose: {x: 12.430077, y: 2.1857, z: 0.0, yaw: 0.0}
+  cell: c0
+  footprint: {length: 0.2, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -0.1, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c0_robot_1
+  kind: robot
+  asset: ur20
+  pose: {x: 8.29502, y: 1.0928, z: 0.0, yaw: -1.570796327}
+  cell: c0
+  params: {reach: 1.733, cycle_time: 3.3}
+  footprint: {length: 0.5, width: 0.5, center_x: 0.0, center_y: 0.0}
+- machine_id: c0_robot_2
+  kind: robot
+  asset: ur20
+  pose: {x: 10.985059, y: 1.0928, z: 0.0, yaw: -1.570796327}
+  cell: c0
+  params: {reach: 1.733, cycle_time: 3.3}
+  footprint: {length: 0.5, width: 0.5, center_x: 0.0, center_y: 0.0}
+- machine_id: c1_link
+  kind: conveyor
+  asset: conveyor/straight
+  pose: {x: 15.530077, y: 0.0, z: 0.0, yaw: 0.0}
+  cell: c1
+  params: {length: 6.4, width: 0.9, speed: 0.3, max_speed: 0.6}
+  footprint: {length: 6.4, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -3.2, y: 0.0, z: 0.0, yaw: 0.0}
+  - name: out
+    direction: exit
+    pose: {x: 3.2, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c1_feed_1
+  kind: conveyor
+  asset: conveyor/straight
+  pose: {x: 20.300097, y: 0.0, z: 0.0, yaw: 0.0}
+  cell: c1
+  params: {length: 3.140039, width: 0.9, speed: 0.3, max_speed: 0.6}
+  footprint: {length: 3.140039, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -1.5700195, y: 0.0, z: 0.0, yaw: 0.0}
+  - name: out
+    direction: exit
+    pose: {x: 1.5700195, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c1_feed_2
+  kind: conveyor
+  asset: conveyor/straight
+  pose: {x: 23.215135, y: 0.0, z: 0.0, yaw: 0.0}
+  cell: c1
+  params: {length: 2.690039, width: 0.9, speed: 0.3, max_speed: 0.6}
+  footprint: {length: 2.690039, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -1.3450195, y: 0.0, z: 0.0, yaw: 0.0}
+  - name: out
+    direction: exit
+    pose: {x: 1.3450195, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c1_out_1
+  kind: conveyor
+  asset: conveyor/straight
+  pose: {x: 20.697606, y: 2.1857, z: 0.0, yaw: 0.0}
+  cell: c1
+  params: {length: 2.345019, width: 0.9, speed: 0.3, max_speed: 0.6}
+  footprint: {length: 2.345019, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: out
+    direction: exit
+    pose: {x: 1.1725095, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c1_out_2
+  kind: conveyor
+  asset: conveyor/straight
+  pose: {x: 23.215135, y: 2.1857, z: 0.0, yaw: 0.0}
+  cell: c1
+  params: {length: 2.690039, width: 0.9, speed: 0.3, max_speed: 0.6}
+  footprint: {length: 2.690039, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -1.3450195, y: 0.0, z: 0.0, yaw: 0.0}
+  - name: out
+    direction: exit
+    pose: {x: 1.3450195, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c1_sink
+  kind: sink
+  asset: sink
+  pose: {x: 24.660154, y: 2.1857, z: 0.0, yaw: 0.0}
+  cell: c1
+  footprint: {length: 0.2, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -0.1, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c1_robot_1
+  kind: robot
+  asset: ur20
+  pose: {x: 20.525097, y: 1.0928, z: 0.0, yaw: -1.570796327}
+  cell: c1
+  params: {reach: 1.733, cycle_time: 3.3}
+  footprint: {length: 0.5, width: 0.5, center_x: 0.0, center_y: 0.0}
+- machine_id: c1_robot_2
+  kind: robot
+  asset: ur20
+  pose: {x: 23.215136, y: 1.0928, z: 0.0, yaw: -1.570796327}
+  cell: c1
+  params: {reach: 1.733, cycle_time: 3.3}
+  footprint: {length: 0.5, width: 0.5, center_x: 0.0, center_y: 0.0}
+- machine_id: c2_link
+  kind: conveyor
+  asset: conveyor/straight
+  pose: {x: 27.760154, y: 0.0, z: 0.0, yaw: 0.0}
+  cell: c2
+  params: {length: 6.4, width: 0.9, speed: 0.3, max_speed: 0.6}
+  footprint: {length: 6.4, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -3.2, y: 0.0, z: 0.0, yaw: 0.0}
+  - name: out
+    direction: exit
+    pose: {x: 3.2, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c2_feed_1
+  kind: conveyor
+  asset: conveyor/straight
+  pose: {x: 32.530174, y: 0.0, z: 0.0, yaw: 0.0}
+  cell: c2
+  params: {length: 3.140039, width: 0.9, speed: 0.3, max_speed: 0.6}
+  footprint: {length: 3.140039, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -1.5700195, y: 0.0, z: 0.0, yaw: 0.0}
+  - name: out
+    direction: exit
+    pose: {x: 1.5700195, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c2_feed_2
+  kind: conveyor
+  asset: conveyor/straight
+  pose: {x: 35.445212, y: 0.0, z: 0.0, yaw: 0.0}
+  cell: c2
+  params: {length: 2.690039, width: 0.9, speed: 0.3, max_speed: 0.6}
+  footprint: {length: 2.690039, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -1.3450195, y: 0.0, z: 0.0, yaw: 0.0}
+  - name: out
+    direction: exit
+    pose: {x: 1.3450195, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c2_out_1
+  kind: conveyor
+  asset: conveyor/straight
+  pose: {x: 32.927683, y: 2.1857, z: 0.0, yaw: 0.0}
+  cell: c2
+  params: {length: 2.345019, width: 0.9, speed: 0.3, max_speed: 0.6}
+  footprint: {length: 2.345019, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: out
+    direction: exit
+    pose: {x: 1.1725095, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c2_out_2
+  kind: conveyor
+  asset: conveyor/straight
+  pose: {x: 35.445212, y: 2.1857, z: 0.0, yaw: 0.0}
+  cell: c2
+  params: {length: 2.690039, width: 0.9, speed: 0.3, max_speed: 0.6}
+  footprint: {length: 2.690039, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -1.3450195, y: 0.0, z: 0.0, yaw: 0.0}
+  - name: out
+    direction: exit
+    pose: {x: 1.3450195, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c2_sink
+  kind: sink
+  asset: sink
+  pose: {x: 36.890231, y: 2.1857, z: 0.0, yaw: 0.0}
+  cell: c2
+  footprint: {length: 0.2, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -0.1, y: 0.0, z: 0.0, yaw: 0.0}
+- machine_id: c2_robot_1
+  kind: robot
+  asset: ur20
+  pose: {x: 32.755174, y: 1.0928, z: 0.0, yaw: -1.570796327}
+  cell: c2
+  params: {reach: 1.733, cycle_time: 3.3}
+  footprint: {length: 0.5, width: 0.5, center_x: 0.0, center_y: 0.0}
+- machine_id: c2_robot_2
+  kind: robot
+  asset: ur20
+  pose: {x: 35.445213, y: 1.0928, z: 0.0, yaw: -1.570796327}
+  cell: c2
+  params: {reach: 1.733, cycle_time: 3.3}
+  footprint: {length: 0.5, width: 0.5, center_x: 0.0, center_y: 0.0}
+- machine_id: overflow
+  kind: sink
+  asset: sink
+  pose: {x: 36.890231, y: 0.0, z: 0.0, yaw: 0.0}
+  footprint: {length: 0.2, width: 0.9, center_x: 0.0, center_y: 0.0}
+  ports:
+  - name: in
+    direction: entry
+    pose: {x: -0.1, y: 0.0, z: 0.0, yaw: 0.0}
+connections:
+- {from_machine: c0_link, to_machine: c0_feed_1, exit_port: out, entry_port: in}
+- {from_machine: c0_feed_1, to_machine: c0_feed_2, exit_port: out, entry_port: in}
+- {from_machine: c0_out_1, to_machine: c0_out_2, exit_port: out, entry_port: in}
+- {from_machine: c0_out_2, to_machine: c0_sink, exit_port: out, entry_port: in}
+- {from_machine: c0_feed_1, to_machine: c0_robot_1}
+- {from_machine: c0_robot_1, to_machine: c0_out_1}
+- {from_machine: c0_feed_2, to_machine: c0_robot_2}
+- {from_machine: c0_robot_2, to_machine: c0_out_2}
+- {from_machine: source, to_machine: c0_link, exit_port: out, entry_port: in}
+- {from_machine: c1_link, to_machine: c1_feed_1, exit_port: out, entry_port: in}
+- {from_machine: c1_feed_1, to_machine: c1_feed_2, exit_port: out, entry_port: in}
+- {from_machine: c1_out_1, to_machine: c1_out_2, exit_port: out, entry_port: in}
+- {from_machine: c1_out_2, to_machine: c1_sink, exit_port: out, entry_port: in}
+- {from_machine: c1_feed_1, to_machine: c1_robot_1}
+- {from_machine: c1_robot_1, to_machine: c1_out_1}
+- {from_machine: c1_feed_2, to_machine: c1_robot_2}
+- {from_machine: c1_robot_2, to_machine: c1_out_2}
+- {from_machine: c0_feed_2, to_machine: c1_link, exit_port: out, entry_port: in}
+- {from_machine: c2_link, to_machine: c2_feed_1, exit_port: out, entry_port: in}
+- {from_machine: c2_feed_1, to_machine: c2_feed_2, exit_port: out, entry_port: in}
+- {from_machine: c2_out_1, to_machine: c2_out_2, exit_port: out, entry_port: in}
+- {from_machine: c2_out_2, to_machine: c2_sink, exit_port: out, entry_port: in}
+- {from_machine: c2_feed_1, to_machine: c2_robot_1}
+- {from_machine: c2_robot_1, to_machine: c2_out_1}
+- {from_machine: c2_feed_2, to_machine: c2_robot_2}
+- {from_machine: c2_robot_2, to_machine: c2_out_2}
+- {from_machine: c1_feed_2, to_machine: c2_link, exit_port: out, entry_port: in}
+- {from_machine: c2_feed_2, to_machine: overflow, exit_port: out, entry_port: in}

@@ -49,7 +49,7 @@ prerelease = "allow"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers"
+addopts = "-ra --strict-markers --import-mode=importlib"
 markers = ["isaac: needs Isaac Sim and a GPU; runs headless (tests/sim)"]
 
 [tool.ruff]

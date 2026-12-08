@@ -111,23 +111,32 @@ isaac-cells/
 @dataclass
 class MachineSpec:
     machine_id: str
-    kind: Literal["robot", "conveyor", "buffer", "diverter", "source", "sink", "sensor"]
-    asset: str                 # registry key, e.g. "ur10e" or "conveyor/straight_2m"
+    kind: str                  # registered in layout.kinds.KINDS: robot, conveyor, buffer, diverter, source, sink, sensor
+    asset: str                 # registry key, e.g. "ur20" or "conveyor/straight"
     pose: Pose                 # x, y, z, yaw in the layout frame
     params: dict[str, Any]     # kind-specific: speed limits, reach, payload, belt width
-    ports: list[PortSpec] = field(default_factory=list)
+    ports: list[PortSpec] = field(default_factory=list)   # pose in the machine frame; yaw = flow direction
+    footprint: Footprint | None = None                    # floor rectangle, for overlap checks
+    cell: str | None = None
     standby: bool = False      # a spare: no actions, controller not called, until switched in
     covers: list[str] = field(default_factory=list)   # machine ids this spare can replace
 
+@dataclass(frozen=True)
+class ConnectionSpec:          # items pass from_machine -> to_machine
+    from_machine: str
+    to_machine: str
+    exit_port: str | None = None    # both ports set: through ports (poses must meet)
+    entry_port: str | None = None   # both None: by reach (a robot picks from or places onto a machine)
+
 @dataclass
 class LayoutSpec:
-    schema_version: str
     machines: list[MachineSpec]
-    connections: list[ConnectionSpec]   # (from_machine, exit_port) -> (to_machine, entry_port)
-    metadata: dict[str, Any]
+    connections: list[ConnectionSpec]
+    metadata: dict[str, Any]   # generator, args, seed, per-cell parameters, library version
+    schema_version: str = SCHEMA_VERSION
 ```
 
-A YAML file and a Python call produce the same `LayoutSpec`. Generators compose `CellTemplate`s into layouts, for example `branched(trunk_cells=8, cell=pick_cell(robot="ur10e"), seed=0)`. `layout.graph()` returns the machine graph so graph-based policies can read the topology without touching USD.
+A YAML file and a Python call produce the same `LayoutSpec`. Generators compose `CellTemplate`s into layouts, for example `branched(8, cell=pick_cell(robot="ur10e"), seed=0)`. `layout.graph()` returns the machine graph so graph-based policies can read the topology without touching USD.
 
 ### Controller interface
 
