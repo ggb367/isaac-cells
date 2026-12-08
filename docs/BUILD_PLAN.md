@@ -1,0 +1,99 @@
+# Build plan: procedural conveyor-cell layouts in Isaac Sim
+
+Work one phase at a time: write a short plan for the phase, implement it, run its acceptance tests, and stop. Report what passed, what failed, and every Isaac Sim API that differed from the docs (record those in `docs/isaac_api_notes.md`). Do not start the next phase until the maintainer says so. Never guess an Isaac Sim call; look it up in the installed package or the 6.2 docs first.
+
+## Phases
+
+Each phase lists what to build and the tests that close it. Tests under `tests/unit` must pass with no GPU; tests under `tests/sim` need Isaac Sim and run headless.
+
+### Phase 0. Scaffold and environment check
+- `pyproject.toml` with extras `[sim]`, `[lab]`, `[dev]`; ruff, pyright, pytest, pre-commit; Apache-2.0 `LICENSE`; README stub.
+- `sim/app.py` with `launch(headless=True)`; `scripts/check_env.py` that prints the Isaac Sim version, GPU, asset root path, and whether `isaacsim.asset.gen.conveyor` loads.
+- **Accept:** `pytest tests/unit` passes on CPU-only CI. `python scripts/check_env.py` runs headless on the GPU machine and reports Isaac Sim 6.2.0 and a reachable asset root.
+
+### Phase 1. Layout spec, generators, validation (no Isaac Sim)
+- `layout/spec.py`, `io.py` (YAML round trip with `schema_version`), `generators.py` (`line`, `branched`, `grid`, all seeded), `validate.py`, `graph.py`.
+- Port snapping: connecting an exit port to an entry port places the downstream machine so the poses match.
+- **Accept:** YAML to spec to YAML is identical. The same seed gives the same layout. Validation rejects overlapping footprints, dangling ports, a diverter with fewer than two exits, and cycles unless `allow_cycles=True`. `graph()` returns the expected node and edge counts for `line(5)` and `branched(8)`.
+
+### Phase 2. Conveyors and items in Isaac Sim
+- Build conveyors from Isaac Sim's track assets (`Isaac/Props/Conveyors`, the Conveyor Track Builder dataset), driven through `create_conveyor_belt(stage, conveyor_prim)` from `isaacsim.asset.gen.conveyor`. That function wires an action graph with the `IsaacConveyor` node and applies `RigidBodyAPI`, `CollisionAPI`, and `PhysxSurfaceVelocityAPI` to the belt prim. Node inputs include `velocity`, `direction`, `enabled`, and `curved`.
+- Keep belt driving behind one class (`sim/conveyors.py::BeltDrive`) so it can switch between the OmniGraph node and writing surface velocity directly. Pick whichever passes the tests below in headless stepping, and report why.
+- Diverters: prototype from the T-split and Y-split track pieces, with each exit as its own driven surface, and `route` selecting which exit surface runs. If that does not route items reliably, prototype a pusher (a kinematic paddle) and report both results.
+- Buffers (`sim/machines/buffers.py`): a belt split into zones, each holding at most one item, sensed by zone overlap queries; a zone advances only when the one ahead is free. Capacity is the zone count; a full buffer reports blocked upstream.
+- Items: `Source` dumps piles or streams boxes from a seeded size and mass distribution at a set arrival rate; `Sink` removes and counts them. Set physics material friction as the conveyor docs require.
+- **Accept:** on a straight belt at 0.5 m/s, a box travels from source to sink in the expected time within 10%. On a 90° curve, 50 boxes in a row all arrive. A diverter set to alternate exits sends 50 boxes 25/25. With the belt disabled, boxes stay within 1 cm. A 4-zone buffer whose exit is stopped holds 4 boxes, one per zone, and blocks the belt feeding it. Runs headless at real-time factor of at least 1 on the GPU machine for a 5-cell layout.
+
+### Phase 3. Robots
+- `registry.py` robot entries: name, asset path (from the 6.2 robot catalog; prefer `Isaac/Robots_Multiphysics/...` entries marked validated), joint names, home pose, gripper type, mounting offset. Start with UR20 (the cell's robot; its USD has no `tool0`, the tool frame is `wrist_3_link/flange`), UR10e, Franka, and one user-supplied robot imported from URDF to prove the path for custom robots.
+- `sim/robots.py`: load, place on a mount, expose joint state and joint/gripper commands; a suction gripper (attach by fixed joint after continuous contact, with a success probability so worn cups can be faulted); `ee_pose` through a swappable IK backend (Isaac Sim's own kinematics solver as the default).
+- **Accept:** every registered robot loads in a cell headless. A joint position target is tracked within 0.01 rad within 2 s. A URDF robot added through the registry alone (no code change) loads and moves.
+
+### Phase 4. Builder and world
+- `sim/builder.py`: `build(LayoutSpec) -> World` places every machine at `/World/Layout/<machine_id>`, makes connections, and returns handles. `world.select(kind=..., cell=...)`.
+- `sim/clone.py`: N copies of one layout in a stage through `isaacsim.core.cloner`, each with its own seed.
+- **Accept:** `branched(8)` builds and steps for 60 simulated seconds headless with items flowing to sinks. Building from YAML and from the Python generator gives identical prim trees. Four clones run in one stage without items crossing between copies.
+
+### Phase 5. Controller interface and runtime
+- `control/interface.py` and `control/runtime.py` as in `CLAUDE.md`. Per-controller control periods, action holding, observation and action specs per machine kind, `ctx.neighbors`, opt-in privileged state.
+- Example controllers: constant-speed belt, round-robin diverter, random actions.
+- The standard central controller (`control/central/`, pure Python): each tick, a minimum-cost flow of items through the layout graph over transit time (`networkx` min-cost flow on a time-expanded graph), from privileged state, turned into robot pick assignments, belt and buffer speeds, and diverter routes. A scripted pick-and-place layer executes each robot's assignment: move above the item, suction on until attached, move to the place point on its output belt, suction off; no timers, idle when nothing is assigned. Tested first on a fake world with no GPU.
+- **Accept:** the singulation example (pile source, trunk belt, buffers, two diverters, two two-arm cells) runs for 5 simulated minutes under the central controller and every package reaches a sink singulated (alone in its place slot). On a fake world the central controller's flow matches a hand-computed optimum on a two-cell layout. Swapping the scripted robot controller for a random-action controller requires changing one line and no layout change. One controller attached to all robots receives a dict keyed by `machine_id`. A unit test with a fake `World` checks control periods and action holding with no GPU.
+
+### Phase 6. Sensors, metrics, recording
+- Photo eyes (raycast beam) and zone sensors; metrics (throughput per sink, items in transit, per-machine utilization, item dwell time).
+- `record/`: episode recorder that writes observations, actions, faults, events, and the layout spec per episode (Zarr or HDF5; pick one and justify).
+- **Accept:** a photo eye counts 50 of 50 passing boxes. A recorded episode reloads and replays the same actions to the same item counts with the same seed.
+
+### Phase 7. Fault hooks
+- `faults/`: reduced joint position limits (lock = zero width), reduced joint velocity, worn suction cup, failed suction cup, belt slowdown and stop, buffer zone blocked, diverter stuck. Scheduled, random at a faulted share of time (seeded), or event-triggered; each lasts until repair after a worker wait. Per-controller visibility. Faults are recorded.
+- **Accept:** a locked joint holds its angle within 0.01 rad while the controller commands motion. A slowed belt measures the set speed within 5%. A stuck diverter routes 50 of 50 boxes to one exit. Running with faults hidden from a controller gives it the same observation keys as without faults.
+
+### Phase 8 (optional). Adapters and scale
+- Gymnasium single-agent and PettingZoo parallel multi-agent wrappers around `Runtime`.
+- An Isaac Lab adapter only if GPU-parallel training is needed; check first whether Isaac Lab's own `Conveyor` controller or Isaac Sim's conveyor behaves under Isaac Lab cloning.
+- Batch data generation CLI: `gen --layouts examples/*.yaml --seeds 0:100 --workers 4 --out data/`.
+- **Accept:** a PettingZoo API test passes; the batch CLI produces 100 episodes with one layout spec and manifest each.
+
+### Phase 9. Demo, docs and v0.1 release
+- The singulation demo: `python examples/singulation/run.py --cells 4` builds a branched layout of two-arm cells, dumps piles, and runs the central controller with a GUI or headless, recording a video. Robots visibly pick each package out of the pile and place it alone on the output belt; a mid-run fault (slowed belt, then a worn suction cup) shows the planner shifting work to neighbors.
+- README with a 20-line quick start, a page per interface, an example per robot, and the demo GIF.
+- **Accept:** a fresh clone, install, and quick start works headless in the Isaac Sim 6.2 container.
+
+## Headless and CI
+
+- Two test tiers. `tests/unit` runs on GitHub Actions on every push with no GPU and no Isaac Sim. `tests/sim` is marked `@pytest.mark.isaac` and runs on a GPU machine (a self-hosted runner, or by hand) inside the NVIDIA Isaac Sim 6.2 container or the pip install.
+- Every script takes `--headless` and defaults to headless when no display is present.
+- Cache assets locally (point the asset root at a local mirror) so CI does not download on each run.
+- Fixed `dt`, seeded generators, and a determinism test (same seed, same item counts) in `tests/sim`.
+- The whole `tests/sim` tier finishes in a few minutes. Long acceptance runs (5 simulated minutes, 50-box counts on large layouts) are phase-acceptance scripts under `scripts/accept/`, run once when a phase closes, not on every test run; `tests/sim` keeps short versions of the same checks.
+
+## Licensing
+
+- Repository code: Apache-2.0, matching Isaac Sim's open-source code.
+- Isaac Sim's Kit runtime and NVIDIA assets (robots, conveyor pieces) are under NVIDIA's Isaac Sim Additional Software and Materials License. The repo references them by path and never commits or redistributes them. The README states that users install Isaac Sim themselves and accept NVIDIA's EULA.
+
+## Decisions
+
+1. Repository: `isaac-cells` (package `isaac_cells`), public, under GitHub user `ggb367`.
+
+## Open questions
+
+0. Buffers: are they zone-accumulation belts as defined in CLAUDE.md, or something else?
+
+2. Which robots ship in the registry first? UR10e and Franka are planned; SO-101 would come in through URDF.
+3. Diverter physics: switchable split belts, a pusher paddle, or both?
+4. Recording format: Zarr, HDF5, or Parquet?
+5. GPU-parallel training (the Isaac Lab adapter), or many headless processes for data generation?
+6. Which machine runs `tests/sim`: a workstation, a lab server, or a cloud GPU?
+
+## Sources
+
+- [Isaac Sim 6.2 GA announcement](https://forums.developer.nvidia.com/t/isaac-sim-6-2-general-availability/386512)
+- [Isaac Sim 6.2 Python install](https://docs.isaacsim.omniverse.nvidia.com/6.2.0/installation/install_python.html)
+- [Conveyor Belt Utility (6.2)](https://docs.isaacsim.omniverse.nvidia.com/6.2.0/assets/asset_utilities/ext_isaacsim_asset_gen_conveyor.html) and its [Python API](https://docs.isaacsim.omniverse.nvidia.com/6.2.0/py/source/extensions/isaacsim.asset.gen.conveyor/docs/index.html)
+- [IsaacConveyor node inputs](https://docs.isaacsim.omniverse.nvidia.com/4.5.0/py/source/extensions/isaacsim.asset.gen.conveyor/docs/ogn/OgnIsaacConveyor.html) (4.5 page; recheck against 6.2)
+- [Manipulator robot assets (6.2)](https://docs.isaacsim.omniverse.nvidia.com/6.2.0/assets/usd_assets_robots_manipulator.html) and [robot asset path migration](https://docs.isaacsim.omniverse.nvidia.com/6.1.0/migration_guides/isaac_sim_6_0/robot_asset_path_migration.html)
+- [Isaac Sim cloner (6.2)](https://docs.isaacsim.omniverse.nvidia.com/6.2.0/py/source/extensions/isaacsim.core.cloner/docs/index.html)
+- [Isaac Sim license FAQ](https://docs.isaacsim.omniverse.nvidia.com/6.2.0/common/license-faq.html)
+- [Isaac Lab release notes](https://docs.nvidia.com/isaaclab/references/release-notes), [Isaac Lab conveyors](https://isaac-sim.github.io/IsaacLab/main/source/how-to/conveyors.html), and the [forum report on surface-velocity belts under Isaac Lab cloning](https://forums.developer.nvidia.com/t/isaac-lab-collision-fails-on-conveyor-surface-velocity-in-interactivescenecfg-teleoperation-task/359980)

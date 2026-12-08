@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Run outputs and data (never commit)
+out/
+data/
+runs/
+*.zarr/
+*.h5
+*.hdf5
+*.parquet
+*.mcap
+*.mp4
+*.pt
+*.ckpt
+
+# NVIDIA assets are referenced by path, never committed
+*.usd
+*.usda
+*.usdc
+*.usdz
+assets_mirror/
+
+# Kit logs and caches
+kit/
+*.log

@@ -1,0 +1,15 @@
+name: unit
+on: [push, pull_request]
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv pip install --system -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: pyright src/isaac_cells/layout src/isaac_cells/control src/isaac_cells/faults src/isaac_cells/record
+      - run: pytest tests/unit
