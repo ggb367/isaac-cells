@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from typing import cast
 
+import numpy as np
 import omni.timeline
 import omni.usd
 from isaacsim.core.simulation_manager import SimulationManager
@@ -16,7 +18,6 @@ from .app import get_app
 from .config import SimConfig
 
 WORLD = "/World"
-LAYOUT_ROOT = "/World/Layout"
 MATERIALS_ROOT = "/World/PhysicsMaterials"
 
 
@@ -30,7 +31,6 @@ def new_stage(cfg: SimConfig) -> Usd.Stage:
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
     UsdGeom.SetStageMetersPerUnit(stage, 1.0)
     stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, WORLD).GetPrim())
-    UsdGeom.Xform.Define(stage, LAYOUT_ROOT)
     scene = UsdPhysics.Scene.Define(stage, f"{WORLD}/PhysicsScene")
     scene.CreateGravityDirectionAttr(Gf.Vec3f(0, 0, -1))
     scene.CreateGravityMagnitudeAttr(9.81)
@@ -108,3 +108,59 @@ def box_collider(
     if material is not None:
         bind_physics_material(cube.GetPrim(), material)
     return cube.GetPrim()
+
+
+def env_root(stage: Usd.Stage, root: str, origin: tuple[float, float, float]) -> Usd.Prim:
+    """The Xform one layout is built under, translated to ``origin`` (layout frame = this prim's frame)."""
+    prim = UsdGeom.Xform.Define(stage, root).GetPrim()
+    if root != WORLD:
+        set_pose(prim, Pose(origin[0], origin[1], origin[2]))
+    return prim
+
+
+def _plain(value: object, digits: int = 6) -> object:
+    if hasattr(value, "__len__") and not isinstance(value, str) and len(value) > 16:  # type: ignore[arg-type]
+        try:  # big arrays (mesh points, normals): compare a digest of the rounded values
+            arr = np.round(np.asarray(value, dtype=float), digits) + 0.0
+            return hashlib.sha1(arr.tobytes()).hexdigest()
+        except (TypeError, ValueError):
+            return hashlib.sha1(str(value).encode()).hexdigest()
+    if isinstance(value, float):
+        return round(value, digits)
+    if hasattr(value, "__len__") and not isinstance(value, str):
+        try:
+            return tuple(_plain(v, digits) for v in value)  # type: ignore[union-attr]
+        except TypeError:
+            return str(value)
+    return str(value) if not isinstance(value, int | bool) else value
+
+
+def _rel(target: object, root: str) -> str:
+    t = str(target)
+    return t[len(root) :] if t.startswith(root) else t
+
+
+def describe(stage: Usd.Stage, root: str) -> list[tuple]:
+    """The prim tree under ``root`` as comparable data: relative path, type, API schemas, authored values.
+
+    Floats are rounded to 1e-6, so two builds of one layout compare equal whatever path they took.
+    """
+    out: list[tuple] = []
+    base = stage.GetPrimAtPath(root)
+    for prim in Usd.PrimRange(base):
+        rel = str(prim.GetPath())[len(root) :] or "/"
+        attrs = tuple(
+            sorted(
+                (a.GetName(), _plain(a.Get()))
+                for a in prim.GetAuthoredAttributes()
+                if a.HasAuthoredValue() and prim != base
+            )
+        )
+        rels = tuple(
+            sorted(
+                (r.GetName(), tuple(_rel(t, root) for t in r.GetTargets()))
+                for r in prim.GetAuthoredRelationships()
+            )
+        )
+        out.append((rel, str(prim.GetTypeName()), tuple(sorted(prim.GetAppliedSchemas())), attrs, rels))
+    return out

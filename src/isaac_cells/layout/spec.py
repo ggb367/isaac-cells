@@ -99,6 +99,16 @@ class LayoutSpec:
                 return m
         raise KeyError(f"no machine {machine_id!r}")
 
+    def extent(self) -> tuple[tuple[float, float], tuple[float, float]]:
+        """Floor bounding box ``((xmin, ymin), (xmax, ymax))`` of every machine footprint (or pose)."""
+        pts: list[tuple[float, float]] = []
+        for m in self.machines:
+            pts.extend(m.footprint.corners(m.pose) if m.footprint else [m.pose.xy])
+        if not pts:
+            return (0.0, 0.0), (0.0, 0.0)
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        return (min(xs), min(ys)), (max(xs), max(ys))
+
     def select(self, kind: str | None = None, cell: str | None = None) -> list[str]:
         """Machine ids filtered by kind and cell, in layout order."""
         return [

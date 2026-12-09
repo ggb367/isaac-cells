@@ -1,4 +1,4 @@
-"""Build a ``LayoutSpec`` into the stage: every machine at ``/World/Layout/<machine_id>``.
+"""Build a ``LayoutSpec`` into the stage: every machine at ``<root>/Layout/<machine_id>`` (root ``/World``).
 
 Each machine kind has a builder in ``BUILDERS``; kinds without one (sensors until Phase 6) are listed in
 ``World.unbuilt``.
@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from isaacsim.core.simulation_manager import SimulationManager
+from pxr import Usd, UsdGeom
 
 from isaac_cells.items.sampler import ItemSampler
 from isaac_cells.layout.spec import LayoutSpec, MachineSpec
@@ -22,7 +23,7 @@ from .items.source import Source
 from .machines.conveyors import build_belt
 from .machines.diverters import build_diverter
 from .machines.robots import build_robot
-from .stage import LAYOUT_ROOT, new_stage, play
+from .stage import WORLD, env_root, new_stage, play
 from .world import World
 
 MachineBuilder = Callable[[World, MachineSpec, str], None]
@@ -45,7 +46,9 @@ def _diverter(world: World, spec: MachineSpec, path: str) -> None:
 @BUILDERS.register("robot")
 def _robot(world: World, spec: MachineSpec, path: str) -> None:
     seed = world.seed * 1000 + 500 + len(world.robots)  # disjoint from source seeds
-    world.robots[spec.machine_id] = build_robot(world.stage, spec, path, world.cfg, seed=seed)
+    world.robots[spec.machine_id] = build_robot(
+        world.stage, spec, path, world.cfg, seed=seed, origin=world.origin
+    )
 
 
 @BUILDERS.register("sink")
@@ -56,6 +59,66 @@ def _sink(world: World, spec: MachineSpec, path: str) -> None:
 @BUILDERS.register("source")
 def _source(world: World, spec: MachineSpec, path: str) -> None:
     pass  # sources need the item pool; built after it
+
+
+def author(
+    stage: Usd.Stage,
+    layout: LayoutSpec,
+    cfg: SimConfig,
+    *,
+    seed: int = 0,
+    root: str = WORLD,
+    origin: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    item_mix: Mapping[str, float] | None = None,
+    sources: Mapping[str, Mapping[str, Any]] | None = None,
+) -> World:
+    """Author ``layout`` under ``root`` (placed at ``origin``) on an existing stage, before play.
+
+    Returns a ``World`` whose physics handles are created by ``start`` once the timeline plays.
+    """
+    env_root(stage, root, origin)
+    world = World(stage, layout, cfg, seed=seed, root=root, origin=origin)
+    UsdGeom.Xform.Define(stage, world.layout_root)
+    for spec in layout.machines:
+        if spec.kind in BUILDERS:
+            BUILDERS[spec.kind](world, spec, world.machine_path(spec.machine_id))
+        else:
+            world.unbuilt.append(spec.machine_id)
+    source_specs = [m for m in layout.machines if m.kind == "source"]
+    settings = {m.machine_id: {**m.params, **(sources or {}).get(m.machine_id, {})} for m in source_specs}
+    world.source_settings = settings
+    mixes = {sid: s.get("mix", item_mix) for sid, s in settings.items()}
+    world.source_mixes = mixes
+    variants = sorted({v for mix in mixes.values() for v in (mix or ItemSampler().variants)})
+    world.pool = ItemPool(stage, variants, cfg, root=root, origin=origin) if source_specs else None
+    return world
+
+
+def start(world: World) -> World:
+    """Create physics views and sources once the timeline plays."""
+    world.steps_at_start = SimulationManager.get_num_physics_steps()
+    if world.pool is not None:
+        world.pool.start()
+    for robot in world.robots.values():
+        robot.start()
+    layout, cfg, seed = world.layout, world.cfg, world.seed
+    downstream = {c.from_machine: c.to_machine for c in layout.connections if c.by_ports}
+    for index, (sid, s) in enumerate(world.source_settings.items()):
+        spec = layout.machine(sid)
+        nxt = layout.machine(downstream[sid])
+        assert world.pool is not None
+        world.sources[sid] = Source(
+            spec,
+            world.pool,
+            ItemSampler(world.source_mixes[sid], seed=seed * 1000 + index),
+            top_z=float(nxt.params.get("top_z", cfg.belt_top_z)),
+            rate=float(s.get("rate", 20.0)),
+            arrival=str(s.get("arrival", "interval")),
+            seed=seed * 1000 + index,
+            gap=cfg.spawn_gap,
+            limit=s.get("limit"),
+        )
+    return world
 
 
 def build(
@@ -74,38 +137,6 @@ def build(
     """
     cfg = cfg or SimConfig()
     stage = new_stage(cfg)
-    world = World(stage, layout, cfg, seed=seed)
-    for spec in layout.machines:
-        if spec.kind in BUILDERS:
-            BUILDERS[spec.kind](world, spec, f"{LAYOUT_ROOT}/{spec.machine_id}")
-        else:
-            world.unbuilt.append(spec.machine_id)
-
-    source_specs = [m for m in layout.machines if m.kind == "source"]
-    settings = {m.machine_id: {**m.params, **(sources or {}).get(m.machine_id, {})} for m in source_specs}
-    mixes = {sid: s.get("mix", item_mix) for sid, s in settings.items()}
-    variants = sorted({v for mix in mixes.values() for v in (mix or ItemSampler().variants)})
-    world.pool = ItemPool(stage, variants, cfg) if source_specs else None
+    world = author(stage, layout, cfg, seed=seed, item_mix=item_mix, sources=sources)
     play()
-    world.steps_at_start = SimulationManager.get_num_physics_steps()
-    if world.pool is not None:
-        world.pool.start()
-    for robot in world.robots.values():
-        robot.start()
-    downstream = {c.from_machine: c.to_machine for c in layout.connections if c.by_ports}
-    for index, spec in enumerate(source_specs):
-        s = settings[spec.machine_id]
-        nxt = layout.machine(downstream[spec.machine_id])
-        assert world.pool is not None
-        world.sources[spec.machine_id] = Source(
-            spec,
-            world.pool,
-            ItemSampler(mixes[spec.machine_id], seed=seed * 1000 + index),
-            top_z=float(nxt.params.get("top_z", cfg.belt_top_z)),
-            rate=float(s.get("rate", 20.0)),
-            arrival=str(s.get("arrival", "interval")),
-            seed=seed * 1000 + index,
-            gap=cfg.spawn_gap,
-            limit=s.get("limit"),
-        )
-    return world
+    return start(world)

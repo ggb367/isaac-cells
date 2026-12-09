@@ -50,6 +50,10 @@ Each phase lists what to build and the tests that close it. Tests under `tests/u
 - `sim/builder.py`: `build(LayoutSpec) -> World` places every machine at `/World/Layout/<machine_id>`, makes connections, and returns handles. `world.select(kind=..., cell=...)`.
 - `sim/clone.py`: N copies of one layout in a stage through `isaacsim.core.cloner`, each with its own seed.
 - **Accept:** `branched(8)` builds and steps for 60 simulated seconds headless with items flowing to sinks. Building from YAML and from the Python generator gives identical prim trees. Four clones run in one stage without items crossing between copies.
+- **Status (2026-12-08): done.** Results: `scripts/accept/phase4.py`, `tests/sim/test_phase4.py` (about 60 s).
+  - `branched(8)` (90 machines, 16 UR20s) builds in 3.5 s and runs at 3.3x real time; with a scripted diverter route, items reach sinks and none are lost. YAML and generator builds give identical prim trees (compared by `sim.stage.describe`; a 1 cm belt move is detected). Four copies, seeds 0-3, keep every item inside their own extent and produce four different item sequences.
+  - Copies are built directly at `/World/Envs/env_<i>` rather than with `isaacsim.core.cloner`: each copy needs its own live handles (belt drives, item-pool view, sources, sinks, robots), and a copy builds in under a second. Everything a `World` reports is in its layout frame.
+  - Found and fixed: a diverter branch must carry items round an arc to the exit centreline (surface rotation about a pivot) and must not switch while an item is on the junction; pushing items sideways dropped about one in three off the link belt's edge.
 
 ### Phase 5. Controller interface and runtime
 - `control/interface.py` and `control/runtime.py` as in `CLAUDE.md`. Per-controller control periods, action holding, observation and action specs per machine kind, `ctx.neighbors`, opt-in privileged state.

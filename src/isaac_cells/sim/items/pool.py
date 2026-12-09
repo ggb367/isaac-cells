@@ -22,8 +22,6 @@ from ..assets import resolve
 from ..config import SimConfig
 from ..stage import WORLD, box_collider, physics_material, set_pose
 
-ITEMS_ROOT = f"{WORLD}/Items"
-
 
 @dataclass
 class ItemRecord:
@@ -36,10 +34,21 @@ class ItemRecord:
 
 
 class ItemPool:
-    """``cfg.item_pool_size`` bodies per catalog variant, addressed by slot index."""
+    """``cfg.item_pool_size`` bodies per catalog variant, addressed by slot index.
 
-    def __init__(self, stage: Usd.Stage, variants: list[str], cfg: SimConfig) -> None:
+    Poses in and out are in the layout frame: world pose minus ``origin`` (the layout copy's offset).
+    """
+
+    def __init__(
+        self,
+        stage: Usd.Stage,
+        variants: list[str],
+        cfg: SimConfig,
+        root: str = WORLD,
+        origin: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    ) -> None:
         self.cfg = cfg
+        self.origin = np.array(origin, float)
         self.paths: list[str] = []
         self.slot_variant: list[str] = []
         self.half_height: list[float] = []
@@ -51,7 +60,7 @@ class ItemPool:
             variant = CATALOG[name]
             material = physics_material(stage, f"item_{name}", variant.friction)
             for k in range(cfg.item_pool_size):
-                path = f"{ITEMS_ROOT}/{name}/item_{k:03d}"
+                path = f"{root}/Items/{name}/item_{k:03d}"
                 prim = self._build_slot(stage, path, name, material)
                 self.paths.append(path)
                 self.slot_variant.append(name)
@@ -103,12 +112,12 @@ class ItemPool:
 
     def positions(self) -> np.ndarray:
         """World positions of every slot, shape (N, 3)."""
-        return self.view.get_world_poses()[0].numpy()
+        return self.view.get_world_poses()[0].numpy() - self.origin
 
     def poses(self) -> tuple[np.ndarray, np.ndarray]:
         """World positions (N, 3) and orientations (N, 4, wxyz) of every slot."""
         pos, quat = self.view.get_world_poses()
-        return pos.numpy(), quat.numpy()
+        return pos.numpy() - self.origin, quat.numpy()
 
     def wake(self, slot: int, linear: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> None:
         """Set a slot's velocity, which also wakes a sleeping body (a released item would hang otherwise)."""
@@ -149,6 +158,8 @@ class ItemPool:
     def _teleport(self, slot: int, pose: Pose) -> None:
         half = pose.yaw / 2
         self.view.set_world_poses(
-            [[pose.x, pose.y, pose.z]], [[math.cos(half), 0.0, 0.0, math.sin(half)]], indices=[slot]
+            [list(np.array([pose.x, pose.y, pose.z]) + self.origin)],
+            [[math.cos(half), 0.0, 0.0, math.sin(half)]],
+            indices=[slot],
         )
         self.view.set_velocities([[0.0, 0.0, 0.0]], [[0.0, 0.0, 0.0]], indices=[slot])

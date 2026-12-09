@@ -58,9 +58,11 @@ def _find_link(root: Usd.Prim, name: str) -> Usd.Prim:
 
 def _relative(child: Usd.Prim, parent: Usd.Prim) -> Transform:
     """``child``'s frame in ``parent``'s frame, scale removed."""
-    matrix = cast(Gf.Matrix4d, UsdGeom.XformCache().ComputeRelativeTransform(child, parent)[0])
+    result = cast(tuple[Gf.Matrix4d, bool], UsdGeom.XformCache().ComputeRelativeTransform(child, parent))
+    matrix = result[0]
     rot = matrix.RemoveScaleShear().ExtractRotationQuat()
-    return Transform.of(matrix.ExtractTranslation(), (rot.GetReal(), *rot.GetImaginary()))
+    pos = cast(Gf.Vec3d, matrix.ExtractTranslation())
+    return Transform.of((pos[0], pos[1], pos[2]), (rot.GetReal(), *rot.GetImaginary()))
 
 
 def _fix_articulation_root(robot: Usd.Prim) -> None:
@@ -97,6 +99,7 @@ class Robot:
     gripper: Gripper | None = None
     ee_target: Transform | None = None
     mode: Literal["position", "velocity"] = "position"
+    origin: np.ndarray = field(default_factory=lambda: np.zeros(3))
     _art: Articulation | None = field(default=None, repr=False)
     _link: RigidPrim | None = field(default=None, repr=False)
     _arm: np.ndarray = field(default_factory=lambda: np.zeros(0, int), repr=False)
@@ -151,13 +154,13 @@ class Robot:
         return lo.numpy()[0], hi.numpy()[0]
 
     def link_pose(self) -> Transform:
-        """World pose of the tool link."""
+        """Pose of the tool link in the layout frame."""
         assert self._link is not None
         pos, quat = self._link.get_world_poses()
-        return Transform.of(pos.numpy()[0], quat.numpy()[0])
+        return Transform.of(pos.numpy()[0] - self.origin, quat.numpy()[0])
 
     def tool_pose(self) -> Transform:
-        """World pose of the tool frame (``tool_frame`` plus ``tool_offset``)."""
+        """Pose of the tool frame (``tool_frame`` plus ``tool_offset``) in the layout frame."""
         return self.link_pose() @ self.tool_in_link
 
     def kinematic_state(self) -> KinematicState:
@@ -187,7 +190,7 @@ class Robot:
         self.articulation.set_dof_velocity_targets(np.asarray(qd, float)[None], dof_indices=self._arm)
 
     def set_ee_pose(self, target: Transform) -> None:
-        """Track a world tool pose; the IK backend runs on every ``update``."""
+        """Track a tool pose (layout frame); the IK backend runs on every ``update``."""
         self._set_mode("position")
         self.ee_target = target
 
@@ -203,7 +206,14 @@ class Robot:
             self.articulation.set_dof_position_targets(q[None], dof_indices=self._arm)
 
 
-def build_robot(stage: Usd.Stage, spec: MachineSpec, path: str, cfg: SimConfig, seed: int = 0) -> Robot:
+def build_robot(
+    stage: Usd.Stage,
+    spec: MachineSpec,
+    path: str,
+    cfg: SimConfig,
+    seed: int = 0,
+    origin: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> Robot:
     """Reference the robot asset on a mount at the machine pose. Physics views come later, in ``start``."""
     model = ROBOTS[spec.asset]
     mount = float(spec.params.get("mount_height", model.mount_height))
@@ -233,4 +243,6 @@ def build_robot(stage: Usd.Stage, spec: MachineSpec, path: str, cfg: SimConfig, 
     gripper = None
     if model.gripper != "none":
         gripper = GRIPPERS[model.gripper](**dict(spec.params.get("gripper", {})), seed=seed)
-    return Robot(spec, model, path, str(link.GetPath()), tool_in_link, ik, gripper)
+    return Robot(
+        spec, model, path, str(link.GetPath()), tool_in_link, ik, gripper, origin=np.array(origin, float)
+    )

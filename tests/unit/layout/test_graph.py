@@ -43,3 +43,13 @@ def test_select(kind: str) -> None:
     layout = line(2)
     assert all(layout.machine(i).kind == kind for i in layout.select(kind=kind))
     assert len(layout.select(kind="robot", cell="c1")) == 2
+
+
+def test_extent_covers_every_footprint():
+    from isaac_cells.layout.generators import line
+
+    layout = line(2)
+    (x0, y0), (x1, y1) = layout.extent()
+    for m in layout.machines:
+        for x, y in m.footprint.corners(m.pose) if m.footprint else [m.pose.xy]:
+            assert x0 - 1e-9 <= x <= x1 + 1e-9 and y0 - 1e-9 <= y <= y1 + 1e-9

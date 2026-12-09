@@ -56,3 +56,11 @@ Each entry: the call, where it lives in the installed package, the doc link, and
 | `isaacsim.asset.importer.urdf.URDFImporter().import_urdf(URDFImporterConfig(urdf_path, usd_path, fix_base, merge_fixed_joints, joint_target_type, ...))` | `pip_prebundle/.../impl/converter.py:95`, `config.py:24` | Returns the USD path. Needs `enable_extension("isaacsim.asset.importer.urdf")` first. **Differs from what you would assume:** (1) physics is in a `Physics` variant set (`mujoco`, `none`, `physics`, `physx`) with **no selection**, so a plain reference loads with no rigid bodies; select `physx`. (2) `fix_base=True` adds a world fixed joint but leaves `ArticulationRootAPI` on the base link, which PhysX simulates as a floating base held by a joint (the arm sags); move the root API to an ancestor. |
 | `UsdPhysics.FixedJoint` created while playing | pxr | Picked up by PhysX on the next step (suction attach). Removing it alone does not drop the item: a held, motionless body is asleep. Disable the joint, remove it, then set any velocity on the item (`RigidPrim.set_velocities`) to wake it. |
 | Lula / cuMotion | `extsDeprecated/isaacsim.robot_motion.lula`, `isaacsim.robot_motion.cumotion` | Lula is deprecated in 6.2. cuMotion (`load_cumotion_supported_robot`) ships configs (URDF+XRDF) only for `franka` and `ur10`. |
+
+## Layouts and copies (Phase 4, 2026-12-08)
+
+| Call | Source | Notes |
+|---|---|---|
+| `isaacsim.core.cloner.Cloner.clone(source_prim_path, prim_paths, positions, replicate_physics, copy_from_source, ...)` | `exts/isaacsim.core.cloner/.../impl/cloner.py:302` (1.7.6) | Still in 6.2 (not deprecated). Not used: it copies prims, but each layout copy needs its own bound handles; direct authoring per copy is fast enough. |
+| `PhysxSurfaceVelocityAPI` linear + angular together | PhysX schema | Surface velocity at point p is `v + w x (p - origin)`, so a rotation about any pivot c is `angular = w`, `linear = w x (origin - c)`. Used for diverter branch arcs. |
+| `Usd.Attribute.Get()` on referenced robot meshes | pxr | Large arrays (points, normals): converting them to Python tuples made a full prim-tree comparison take 70 s; hashing rounded NumPy arrays takes about 2 s. |
