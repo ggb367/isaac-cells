@@ -43,6 +43,7 @@ class ItemPool:
         self.paths: list[str] = []
         self.slot_variant: list[str] = []
         self.half_height: list[float] = []
+        self.size_m: list[tuple[float, float, float]] = []
         self.records: list[ItemRecord | None] = []
         self._next_id = 0
         self._view: RigidPrim | None = None
@@ -55,6 +56,7 @@ class ItemPool:
                 self.paths.append(path)
                 self.slot_variant.append(name)
                 self.half_height.append(variant.size_m[2] / 2)
+                self.size_m.append(variant.size_m)
                 self.records.append(None)
                 set_pose(prim, self._park_pose(v_index, k, variant.size_m[2] / 2))
         self._variant_index = {n: i for i, n in enumerate(variants)}
@@ -102,6 +104,15 @@ class ItemPool:
     def positions(self) -> np.ndarray:
         """World positions of every slot, shape (N, 3)."""
         return self.view.get_world_poses()[0].numpy()
+
+    def poses(self) -> tuple[np.ndarray, np.ndarray]:
+        """World positions (N, 3) and orientations (N, 4, wxyz) of every slot."""
+        pos, quat = self.view.get_world_poses()
+        return pos.numpy(), quat.numpy()
+
+    def wake(self, slot: int, linear: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> None:
+        """Set a slot's velocity, which also wakes a sleeping body (a released item would hang otherwise)."""
+        self.view.set_velocities([list(linear)], [[0.0, 0.0, 0.0]], indices=[slot])
 
     def active(self) -> list[int]:
         """Slots holding an item."""

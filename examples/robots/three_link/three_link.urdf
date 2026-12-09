@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<!-- A three-joint arm made of cylinders, to show that a URDF robot loads through the registry alone. -->
+<robot name="three_link">
+  <link name="base"><inertial><origin xyz="0 0 0.05"/><mass value="2.0"/><inertia ixx="0.00887" iyy="0.00887" izz="0.01440" ixy="0" ixz="0" iyz="0"/></inertial><visual><origin xyz="0 0 0.05"/><geometry><cylinder radius="0.12" length="0.1"/></geometry></visual><collision><origin xyz="0 0 0.05"/><geometry><cylinder radius="0.12" length="0.1"/></geometry></collision></link>
+  <link name="link1"><inertial><origin xyz="0 0 0.15"/><mass value="1.0"/><inertia ixx="0.00840" iyy="0.00840" izz="0.00180" ixy="0" ixz="0" iyz="0"/></inertial><visual><origin xyz="0 0 0.15"/><geometry><cylinder radius="0.06" length="0.3"/></geometry></visual><collision><origin xyz="0 0 0.15"/><geometry><cylinder radius="0.06" length="0.3"/></geometry></collision></link>
+  <link name="link2"><inertial><origin xyz="0 0 0.2"/><mass value="0.8"/><inertia ixx="0.01117" iyy="0.01117" izz="0.00100" ixy="0" ixz="0" iyz="0"/></inertial><visual><origin xyz="0 0 0.2"/><geometry><cylinder radius="0.05" length="0.4"/></geometry></visual><collision><origin xyz="0 0 0.2"/><geometry><cylinder radius="0.05" length="0.4"/></geometry></collision></link>
+  <link name="link3"><inertial><origin xyz="0 0 0.15"/><mass value="0.5"/><inertia ixx="0.00395" iyy="0.00395" izz="0.00040" ixy="0" ixz="0" iyz="0"/></inertial><visual><origin xyz="0 0 0.15"/><geometry><cylinder radius="0.04" length="0.3"/></geometry></visual><collision><origin xyz="0 0 0.15"/><geometry><cylinder radius="0.04" length="0.3"/></geometry></collision></link>
+  <link name="tool"/>
+  <joint name="joint1" type="revolute"><parent link="base"/><child link="link1"/><origin xyz="0 0 0.10"/><axis xyz="0 0 1"/><limit lower="-2.5" upper="2.5" effort="200" velocity="2.0"/></joint>
+  <joint name="joint2" type="revolute"><parent link="link1"/><child link="link2"/><origin xyz="0 0 0.30"/><axis xyz="0 1 0"/><limit lower="-2.5" upper="2.5" effort="200" velocity="2.0"/></joint>
+  <joint name="joint3" type="revolute"><parent link="link2"/><child link="link3"/><origin xyz="0 0 0.40"/><axis xyz="0 1 0"/><limit lower="-2.5" upper="2.5" effort="200" velocity="2.0"/></joint>
+  <joint name="tool_joint" type="fixed"><parent link="link3"/><child link="tool"/><origin xyz="0 0 0.30"/></joint>
+</robot>

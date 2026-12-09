@@ -16,22 +16,25 @@ from .items.sink import Sink
 from .items.source import Source
 from .machines.conveyors import Belt
 from .machines.diverters import Diverter
+from .machines.robots import Robot
 
 
 @dataclass
 class World:
-    """Handles to every built machine, the item pool, sources and sinks, plus simulated time."""
+    """Handles to every built machine, the item pool, sources and sinks, and simulated time."""
 
     stage: Usd.Stage
     layout: LayoutSpec
     cfg: SimConfig
     belts: dict[str, Belt] = field(default_factory=dict)
     diverters: dict[str, Diverter] = field(default_factory=dict)
+    robots: dict[str, Robot] = field(default_factory=dict)
     sources: dict[str, Source] = field(default_factory=dict)
     sinks: dict[str, Sink] = field(default_factory=dict)
     pool: ItemPool | None = None
     unbuilt: list[str] = field(default_factory=list)
     lost: list[ItemRecord] = field(default_factory=list)
+    seed: int = 0
     steps: int = 0
     steps_at_start: int = 0
 
@@ -82,6 +85,10 @@ class World:
         now = self.time
         for d in self.diverters.values():
             d.update(now)
+        for robot in self.robots.values():
+            robot.update(now)
+            if robot.gripper is not None:
+                robot.gripper.update(now, self.pool)
         if self.pool is None:
             return
         positions = self.pool.positions()

@@ -77,6 +77,8 @@ isaac-cells/
       validate.py             # overlap, dangling ports, graph checks
       graph.py                # export to networkx / edge lists / adjacency
     registry.py               # robot, conveyor-piece, item, controller registries
+    robots/                   # pure Python: RobotSpec, ROBOTS registry (+ YAML loading), IK backends
+    spatial.py                # 3D transforms; quaternions are (w, x, y, z) everywhere
     sim/                      # the only place that imports Isaac Sim
       app.py  stage.py  builder.py  clone.py
       machines/               # conveyors.py  buffers.py  diverters.py  robots.py  grippers.py

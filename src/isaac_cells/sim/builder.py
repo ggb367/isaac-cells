@@ -1,7 +1,7 @@
 """Build a ``LayoutSpec`` into the stage: every machine at ``/World/Layout/<machine_id>``.
 
-Each machine kind has a builder in ``BUILDERS``; kinds without one (robots until Phase 3, sensors until
-Phase 6) are listed in ``World.unbuilt``.
+Each machine kind has a builder in ``BUILDERS``; kinds without one (sensors until Phase 6) are listed in
+``World.unbuilt``.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from .items.sink import Sink
 from .items.source import Source
 from .machines.conveyors import build_belt
 from .machines.diverters import build_diverter
+from .machines.robots import build_robot
 from .stage import LAYOUT_ROOT, new_stage, play
 from .world import World
 
@@ -39,6 +40,12 @@ BUILDERS.add("buffer", _belt)
 @BUILDERS.register("diverter")
 def _diverter(world: World, spec: MachineSpec, path: str) -> None:
     world.diverters[spec.machine_id] = build_diverter(world.stage, spec, path, world.cfg)
+
+
+@BUILDERS.register("robot")
+def _robot(world: World, spec: MachineSpec, path: str) -> None:
+    seed = world.seed * 1000 + 500 + len(world.robots)  # disjoint from source seeds
+    world.robots[spec.machine_id] = build_robot(world.stage, spec, path, world.cfg, seed=seed)
 
 
 @BUILDERS.register("sink")
@@ -67,7 +74,7 @@ def build(
     """
     cfg = cfg or SimConfig()
     stage = new_stage(cfg)
-    world = World(stage, layout, cfg)
+    world = World(stage, layout, cfg, seed=seed)
     for spec in layout.machines:
         if spec.kind in BUILDERS:
             BUILDERS[spec.kind](world, spec, f"{LAYOUT_ROOT}/{spec.machine_id}")
@@ -83,6 +90,8 @@ def build(
     world.steps_at_start = SimulationManager.get_num_physics_steps()
     if world.pool is not None:
         world.pool.start()
+    for robot in world.robots.values():
+        robot.start()
     downstream = {c.from_machine: c.to_machine for c in layout.connections if c.by_ports}
     for index, spec in enumerate(source_specs):
         s = settings[spec.machine_id]

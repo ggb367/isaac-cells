@@ -1,0 +1,13 @@
+# User robots, registered without code: isaac_cells.robots.load_robots("examples/robots/robots.yaml")
+robots:
+  - name: three_link
+    asset: three_link/three_link.urdf
+    arm_joints: [joint1, joint2, joint3]
+    home: [0.0, 0.3, 0.8]
+    tool_frame: link3
+    tool_offset: [0.0, 0.0, 0.3]
+    reach: 1.0
+    mount_height: 0.6
+    gripper: none
+    drive: {stiffness: 10000.0, damping: 300.0}
+    urdf: {fix_base: true, merge_fixed_joints: true, joint_target_type: position}

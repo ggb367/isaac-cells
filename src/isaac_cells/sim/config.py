@@ -30,6 +30,9 @@ class SimConfig:
     spawn_gap: float = 0.05
     lost_below_z: float = 0.3
     asset_root: str | None = None
+    robot_cache_dir: str = "~/.cache/isaac_cells/robots"
+    ik_backend: str = "jacobian"
+    robot_physics_variant: str = "physx"
     item_visuals: bool = True
     ground: bool = True
     extra: dict[str, Any] = field(default_factory=dict)
