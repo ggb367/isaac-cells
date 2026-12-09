@@ -14,8 +14,9 @@ from .pool import ItemPool
 class Source:
     """Spawns items from a seeded ``ItemSampler``.
 
-    ``rate`` is items per minute; ``arrival`` is ``interval`` (evenly spaced) or ``poisson``. An arrival
-    that finds the spot occupied waits until it clears (counted in ``blocked_time``).
+    ``rate`` is items per minute; ``arrival`` is ``interval`` (evenly spaced) or ``poisson``. With ``burst``
+    > 1 items come in piles of that many, back to back, at the same average rate. An arrival that finds the
+    spot occupied waits until it clears (counted in ``blocked_time``).
     """
 
     def __init__(
@@ -30,6 +31,7 @@ class Source:
         seed: int = 0,
         gap: float = 0.05,
         limit: int | None = None,
+        burst: int = 1,
     ) -> None:
         if arrival not in ("interval", "poisson"):
             raise ValueError(f"unknown arrival process {arrival!r}")
@@ -39,6 +41,7 @@ class Source:
         self.rate = rate
         self.arrival = arrival
         self.limit = limit
+        self.burst = max(1, int(burst))
         self.gap = gap
         self.port = spec.port_pose(spec.ports_of("exit")[0].name)
         self.top_z = top_z
@@ -73,4 +76,6 @@ class Source:
             return
         self.spawned += 1
         self._next_item = self.sampler.sample()
-        self._next_time = max(self._next_time + self._interval(), now)
+        if self.spawned % self.burst:  # rest of a pile: next one as soon as the spot clears
+            return
+        self._next_time = max(self._next_time + self._interval() * self.burst, now)

@@ -117,6 +117,7 @@ def start(world: World) -> World:
             seed=seed * 1000 + index,
             gap=cfg.spawn_gap,
             limit=s.get("limit"),
+            burst=int(s.get("burst", 1)),
         )
     return world
 

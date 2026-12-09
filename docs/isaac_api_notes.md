@@ -64,3 +64,11 @@ Each entry: the call, where it lives in the installed package, the doc link, and
 | `isaacsim.core.cloner.Cloner.clone(source_prim_path, prim_paths, positions, replicate_physics, copy_from_source, ...)` | `exts/isaacsim.core.cloner/.../impl/cloner.py:302` (1.7.6) | Still in 6.2 (not deprecated). Not used: it copies prims, but each layout copy needs its own bound handles; direct authoring per copy is fast enough. |
 | `PhysxSurfaceVelocityAPI` linear + angular together | PhysX schema | Surface velocity at point p is `v + w x (p - origin)`, so a rotation about any pivot c is `angular = w`, `linear = w x (origin - c)`. Used for diverter branch arcs. |
 | `Usd.Attribute.Get()` on referenced robot meshes | pxr | Large arrays (points, normals): converting them to Python tuples made a full prim-tree comparison take 70 s; hashing rounded NumPy arrays takes about 2 s. |
+
+## Control and rendering (Phase 5, 2026-12-08)
+
+| Call | Source | Notes |
+|---|---|---|
+| `RigidPrim.get_world_poses()` (experimental) | `isaacsim.core.experimental.prims` | Each call builds several `wp.array`s: about 0.5 ms. Called per robot and per observer it dominated a closed-loop run (4.5 s of 25 s profiled). `ItemPool.poses()` and `Robot.link_pose()` now cache once per physics step; `World` invalidates after each step. Joint limits are static and read once. |
+| `omni.replicator.core.create.render_product(camera, resolution)` | `extscache/omni.replicator.core-1.13.38/.../scripts/create.py:1434` | Returns a `HydraTexture`; `.destroy()` frees its VRAM. |
+| `rep.AnnotatorRegistry.get_annotator("rgb")`, `.attach([rp])`, `.get_data()`, `.detach([rp])` | same, `scripts/annotators.py:2412, 1706` | `get_data()` is an (H, W, 4) uint8 RGBA array after the first rendered frame. Frames render only on `app.update()`, so the world must step in `step_mode="app"` while recording. New stages have no lights: `sim.render.add_lights`. |
