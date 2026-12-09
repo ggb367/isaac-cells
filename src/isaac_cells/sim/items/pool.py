@@ -56,6 +56,7 @@ class ItemPool:
         self.records: list[ItemRecord | None] = []
         self._next_id = 0
         self._view: RigidPrim | None = None
+        self._cache: tuple[np.ndarray, np.ndarray] | None = None
         for v_index, name in enumerate(variants):
             variant = CATALOG[name]
             material = physics_material(stage, f"item_{name}", variant.friction)
@@ -110,18 +111,30 @@ class ItemPool:
             raise RuntimeError("ItemPool.start() must run after play()")
         return self._view
 
+    def invalidate(self) -> None:
+        """Forget cached poses (after a physics step or a teleport)."""
+        self._cache = None
+
     def positions(self) -> np.ndarray:
-        """World positions of every slot, shape (N, 3)."""
-        return self.view.get_world_poses()[0].numpy() - self.origin
+        """Positions of every slot in the layout frame, shape (N, 3)."""
+        return self.poses()[0]
 
     def poses(self) -> tuple[np.ndarray, np.ndarray]:
-        """World positions (N, 3) and orientations (N, 4, wxyz) of every slot."""
-        pos, quat = self.view.get_world_poses()
-        return pos.numpy() - self.origin, quat.numpy()
+        """Positions (N, 3, layout frame) and orientations (N, 4, wxyz) of every slot; cached per step."""
+        if self._cache is None:
+            pos, quat = self.view.get_world_poses()
+            self._cache = (pos.numpy() - self.origin, quat.numpy())
+        return self._cache
 
     def wake(self, slot: int, linear: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> None:
         """Set a slot's velocity, which also wakes a sleeping body (a released item would hang otherwise)."""
         self.view.set_velocities([list(linear)], [[0.0, 0.0, 0.0]], indices=[slot])
+
+    def wake_all(self, slots: list[int]) -> None:
+        """Wake several slots at rest (zero velocity); items asleep on a belt ignore a restarted surface."""
+        if slots:
+            n = len(slots)
+            self.view.set_velocities([[0.0, 0.0, 0.0]] * n, [[0.0, 0.0, 0.0]] * n, indices=slots)
 
     def active(self) -> list[int]:
         """Slots holding an item."""
@@ -156,6 +169,7 @@ class ItemPool:
         return record
 
     def _teleport(self, slot: int, pose: Pose) -> None:
+        self._cache = None
         half = pose.yaw / 2
         self.view.set_world_poses(
             [list(np.array([pose.x, pose.y, pose.z]) + self.origin)],

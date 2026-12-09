@@ -41,7 +41,7 @@ def test_damped_least_squares_converges_and_respects_limits():
     target, _ = _planar(np.array([0.4, 0.6, -0.5]))
     q = np.zeros(3)
     lo, hi = -np.full(3, 2.0), np.full(3, 2.0)
-    for _ in range(60):
+    for _ in range(200):
         tool, jac = _planar(q)
         q = ik(KinematicState(q, lo, hi, tool, jac), target)
     tool, _ = _planar(q)

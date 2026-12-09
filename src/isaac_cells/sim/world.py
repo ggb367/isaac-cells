@@ -127,6 +127,10 @@ def step_worlds(worlds: list[World], n: int = 1) -> None:
         before = worlds[0].steps
         for w in worlds:
             w.steps = total - w.steps_at_start
+            if w.pool is not None:
+                w.pool.invalidate()
+            for r in w.robots.values():
+                r.invalidate()
         every = cfg.item_update_every
         if worlds[0].steps // every > before // every:
             for w in worlds:

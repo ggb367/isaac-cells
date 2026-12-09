@@ -50,7 +50,7 @@ GRIPPERS: Registry[Callable[..., Gripper]] = Registry("gripper")
 class SuctionGripper:
     """A suction cup at the tool frame.
 
-    While closed, an item whose top face is within ``contact_tolerance`` (m) of the tool point for
+    While closed, an item whose upward face is within ``contact_tolerance`` (m) of the tool point for
     ``contact_time`` (s) is attached with a fixed joint, with probability ``success_probability`` (lower it to
     model a worn cup; a failed attempt waits for the next open/close). Opening releases the item.
     """
@@ -116,10 +116,14 @@ class SuctionGripper:
         tool = self._robot.tool_pose().p
         pos, quat = pool.poses()
         for slot in pool.active():
-            local = quat_to_matrix(quat[slot]).T @ (tool - pos[slot])
-            sx, sy, sz = pool.size_m[slot]
-            on_top = abs(local[2] - sz / 2) <= self.contact_tolerance
-            if on_top and abs(local[0]) <= sx / 2 and abs(local[1]) <= sy / 2:
+            rot = quat_to_matrix(quat[slot])
+            local = rot.T @ (tool - pos[slot])
+            size = np.asarray(pool.size_m[slot], float)
+            up = int(np.argmax(np.abs(rot[2])))  # the item axis nearest vertical: its top face (any face)
+            sign = 1.0 if rot[2, up] >= 0 else -1.0
+            on_top = abs(sign * local[up] - size[up] / 2) <= self.contact_tolerance
+            others = [i for i in range(3) if i != up]
+            if on_top and all(abs(local[i]) <= size[i] / 2 for i in others):
                 return slot
         return None
 

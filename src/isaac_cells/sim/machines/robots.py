@@ -104,6 +104,8 @@ class Robot:
     _link: RigidPrim | None = field(default=None, repr=False)
     _arm: np.ndarray = field(default_factory=lambda: np.zeros(0, int), repr=False)
     _jac_row: int = 0
+    _link_cache: Transform | None = field(default=None, repr=False)
+    _limits: tuple[np.ndarray, np.ndarray] | None = field(default=None, repr=False)
     _jac_cols: np.ndarray = field(default_factory=lambda: np.zeros(0, int), repr=False)
 
     @property
@@ -150,14 +152,22 @@ class Robot:
 
     def joint_limits(self) -> tuple[np.ndarray, np.ndarray]:
         """Lower and upper arm joint limits."""
-        lo, hi = self.articulation.get_dof_limits(dof_indices=self._arm)
-        return lo.numpy()[0], hi.numpy()[0]
+        if self._limits is None:  # static: read once
+            lo, hi = self.articulation.get_dof_limits(dof_indices=self._arm)
+            self._limits = (lo.numpy()[0].copy(), hi.numpy()[0].copy())
+        return self._limits
 
     def link_pose(self) -> Transform:
         """Pose of the tool link in the layout frame."""
         assert self._link is not None
-        pos, quat = self._link.get_world_poses()
-        return Transform.of(pos.numpy()[0] - self.origin, quat.numpy()[0])
+        if self._link_cache is None:
+            pos, quat = self._link.get_world_poses()
+            self._link_cache = Transform.of(pos.numpy()[0] - self.origin, quat.numpy()[0])
+        return self._link_cache
+
+    def invalidate(self) -> None:
+        """Forget the cached link pose (after a physics step)."""
+        self._link_cache = None
 
     def tool_pose(self) -> Transform:
         """Pose of the tool frame (``tool_frame`` plus ``tool_offset``) in the layout frame."""
@@ -169,7 +179,9 @@ class Robot:
         tool = link @ self.tool_in_link
         jac = self.articulation.get_jacobian_matrices().numpy()[0][self._jac_row][:, self._jac_cols]
         lo, hi = self.joint_limits()
-        return KinematicState(self.joint_positions(), lo, hi, tool, shift_jacobian(jac, tool.p - link.p))
+        rest = np.asarray(self.model.home, float)
+        jac = shift_jacobian(jac, tool.p - link.p)
+        return KinematicState(self.joint_positions(), lo, hi, tool, jac, rest)
 
     # commands
     def _set_mode(self, mode: Literal["position", "velocity"]) -> None:
