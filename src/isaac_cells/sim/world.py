@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 from isaacsim.core.simulation_manager import SimulationManager
 from pxr import Usd
@@ -33,8 +34,12 @@ class World:
     sinks: dict[str, Sink] = field(default_factory=dict)
     pool: ItemPool | None = None
     unbuilt: list[str] = field(default_factory=list)
+    source_settings: dict[str, dict] = field(default_factory=dict)
+    source_mixes: dict[str, Any] = field(default_factory=dict)
     lost: list[ItemRecord] = field(default_factory=list)
     seed: int = 0
+    root: str = "/World"
+    origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
     steps: int = 0
     steps_at_start: int = 0
 
@@ -59,23 +64,18 @@ class World:
         for belt in self.belts.values():
             belt.drive.set_speed(belt.nominal_speed)
 
-    def step(self, n: int = 1) -> None:
-        """Advance ``n`` physics steps, updating sources, sinks and diverters every ``item_update_every``.
+    @property
+    def layout_root(self) -> str:
+        """Prim under which machines are built: ``<root>/Layout/<machine_id>``."""
+        return f"{self.root}/Layout"
 
-        In ``app`` mode each Kit frame may run several physics steps; the step count comes from the
-        simulation manager, so ``time`` is right in both modes.
-        """
-        app = get_app()
-        target = self.steps + n
-        while self.steps < target:
-            if self.cfg.step_mode == "app":
-                app.update()
-            else:
-                SimulationManager.step(steps=1)
-            before, self.steps = self.steps, SimulationManager.get_num_physics_steps() - self.steps_at_start
-            every = self.cfg.item_update_every
-            if self.steps // every > before // every:
-                self._update_items((self.steps - before) * self.cfg.physics_dt)
+    def machine_path(self, machine_id: str) -> str:
+        """Prim path of one machine."""
+        return f"{self.layout_root}/{machine_id}"
+
+    def step(self, n: int = 1) -> None:
+        """Advance ``n`` physics steps (see ``step_worlds``)."""
+        step_worlds([self], n)
 
     def run(self, seconds: float) -> None:
         """Advance by ``seconds`` of simulated time."""
@@ -83,16 +83,16 @@ class World:
 
     def _update_items(self, dt: float) -> None:
         now = self.time
+        positions = self.pool.positions() if self.pool is not None else None
+        active = self.pool.active() if self.pool is not None else []
         for d in self.diverters.values():
-            d.update(now)
+            d.update(now, positions, active)
         for robot in self.robots.values():
             robot.update(now)
             if robot.gripper is not None:
                 robot.gripper.update(now, self.pool)
-        if self.pool is None:
+        if self.pool is None or positions is None:
             return
-        positions = self.pool.positions()
-        active = self.pool.active()
         for sink in self.sinks.values():
             removed = set(sink.update(now, self.pool, positions, active))
             active = [s for s in active if s not in removed]
@@ -104,3 +104,30 @@ class World:
         for source in self.sources.values():
             source.update(now, dt, positions, active)
             active = self.pool.active()
+
+
+def step_worlds(worlds: list[World], n: int = 1) -> None:
+    """Advance ``n`` physics steps of the shared stage, updating every world's items and machines.
+
+    Sources, sinks, diverters and robots update every ``item_update_every`` steps. In ``app`` mode each Kit
+    frame may run several physics steps; the step count comes from the simulation manager, so ``time`` is
+    right in both modes.
+    """
+    if not worlds:
+        return
+    app = get_app()
+    cfg = worlds[0].cfg
+    target = worlds[0].steps + n
+    while worlds[0].steps < target:
+        if cfg.step_mode == "app":
+            app.update()
+        else:
+            SimulationManager.step(steps=1)
+        total = SimulationManager.get_num_physics_steps()
+        before = worlds[0].steps
+        for w in worlds:
+            w.steps = total - w.steps_at_start
+        every = cfg.item_update_every
+        if worlds[0].steps // every > before // every:
+            for w in worlds:
+                w._update_items((w.steps - before) * cfg.physics_dt)

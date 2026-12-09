@@ -1,8 +1,8 @@
 """Diverters as switchable split belts.
 
 The junction is one kinematic surface. Each exit port has its own surface motion (toward that exit), and
-``route`` selects which one runs; the change takes effect ``switch_time`` seconds after it is commanded,
-as a real gate or belt switch would.
+``route`` selects which one runs; the change takes effect ``switch_time`` seconds after it is commanded and
+only while no item is on the junction (switching under an item would throw it off), as a real switch would.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+import numpy as np
 from pxr import Usd
 
 from isaac_cells.layout.spec import MachineSpec
@@ -45,9 +46,25 @@ class Diverter:
         if exit_port != target:
             self.pending = (exit_port, now + self.switch_time)
 
-    def update(self, now: float) -> None:
-        """Apply a pending route change once its switch time has passed."""
+    def occupied(self, positions: np.ndarray, active: list[int], margin: float = 0.15) -> bool:
+        """Whether any active item's centre is over the junction (plus ``margin``)."""
+        if not active:
+            return False
+        to_local = self.spec.pose.inverse()
+        half = float(self.spec.params["width"]) / 2 + margin
+        for slot in active:
+            x, y = to_local.point(float(positions[slot, 0]), float(positions[slot, 1]))
+            if abs(x) <= half and abs(y) <= half:
+                return True
+        return False
+
+    def update(
+        self, now: float, positions: np.ndarray | None = None, active: list[int] | None = None
+    ) -> None:
+        """Apply a pending route change once its switch time has passed and the junction is clear."""
         if self.pending and now >= self.pending[1] - 1e-9:
+            if positions is not None and self.occupied(positions, active or []):
+                return
             self.route, self.pending = self.pending[0], None
             self._apply()
 
@@ -61,6 +78,21 @@ class Diverter:
         self.drive.set_speed(self.speed)
 
 
+def exit_motion(yaw: float, half: float) -> SurfaceMotion:
+    """Junction motion toward an exit at ``yaw`` for items entering at ``(-half, 0)`` heading +x.
+
+    Straight on is linear. A turn is a rotation about a pivot ``(-half, +-R)``, ``R = half / tan(|yaw| / 2)``,
+    so the arc is tangent to the entry line and to the exit line: items are carried round to the exit's
+    centreline instead of being pushed sideways off the trunk edge. With the body origin at the junction
+    centre that rotation is ``angular_z = +-1/R`` plus a linear term ``(1, +-half/R)``.
+    """
+    if abs(math.sin(yaw)) < 1e-9:
+        return SurfaceMotion(linear=(math.cos(yaw), 0.0, 0.0))
+    side = math.copysign(1.0, yaw)
+    radius = half / math.tan(abs(yaw) / 2)
+    return SurfaceMotion(linear=(1.0, side * half / radius, 0.0), angular_z=side / radius)
+
+
 def build_diverter(stage: Usd.Stage, spec: MachineSpec, path: str, cfg: SimConfig) -> Diverter:
     """A square junction at the diverter's pose, routed ``straight`` and running at ``params["speed"]``."""
     top = float(spec.params.get("top_z", cfg.belt_top_z))
@@ -72,10 +104,7 @@ def build_diverter(stage: Usd.Stage, spec: MachineSpec, path: str, cfg: SimConfi
         (width, width, cfg.belt_thickness),
         material=physics_material(stage, "belt", cfg.belt_friction),
     )
-    motions = {
-        p.name: SurfaceMotion(linear=(math.cos(p.pose.yaw), math.sin(p.pose.yaw), 0.0))
-        for p in spec.ports_of("exit")
-    }
+    motions = {p.name: exit_motion(p.pose.yaw, width / 2) for p in spec.ports_of("exit")}
     first = "straight" if "straight" in motions else next(iter(motions))
     drive = BeltDrive(body, motions[first])
     speed = float(spec.params.get("speed", 0.3))
