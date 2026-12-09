@@ -8,6 +8,6 @@ uv venv -q --python 3.12 "$venv"
 uv pip install -q --python "$venv" -e ".[dev]"
 "$venv/bin/ruff" check .
 "$venv/bin/ruff" format --check .
-"$venv/bin/pyright" src/isaac_cells/layout src/isaac_cells/control src/isaac_cells/faults src/isaac_cells/record
+"$venv/bin/pyright" src/isaac_cells/layout src/isaac_cells/control src/isaac_cells/faults src/isaac_cells/record src/isaac_cells/items src/isaac_cells/robots src/isaac_cells/spatial.py src/isaac_cells/registry.py
 "$venv/bin/pytest" -q tests/unit
 echo "CI checks passed"
