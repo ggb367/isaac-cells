@@ -83,3 +83,11 @@ Each entry: the call, where it lives in the installed package, the doc link, and
 | `UsdGeom.Imageable.MakeInvisible()` | USD | An invisible collider still collides in PhysX. |
 | `inputs:texture_translate` | `OgnIsaacConveyor.cpp` | How the conveyor node scrolls the belt texture; it must mirror writes into Fabric for the renderer to see them. Not used yet. |
 
+
+## Faults (Phase 7, 2026-12-10)
+
+| Call | Source | Notes |
+|---|---|---|
+| `Articulation.get_dof_max_velocities(dof_indices=)`, `set_dof_max_velocities(v, dof_indices=)` | `isaacsim.core.experimental.prims/.../impl/articulation.py:3029, 3088` | Tensor backend works mid-run; used for the joint-velocity fault (scaled from the nominal values read at the first fault). |
+| `Articulation.get_dof_position_targets(dof_indices=)` | same, `:2055` | Read back the current targets to clip them when position-limit faults start. |
+| `Articulation.set_dof_limits` | same, `:843` | Not used: a zero-width physical limit around the current angle risks snapping. Joint locks clip the drive targets (and bound the IK) instead; the drives hold a locked joint within 0.004 rad while the controller swings it. |

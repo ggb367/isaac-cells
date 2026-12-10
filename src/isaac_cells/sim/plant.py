@@ -21,8 +21,10 @@ from .world import World
 
 Observer = Callable[["SimPlant", MachineSpec], Observation]
 Applier = Callable[["SimPlant", MachineSpec, Action], None]
+FaultApplier = Callable[["SimPlant", MachineSpec, dict[str, Any]], None]
 OBSERVERS: Registry[Observer] = Registry("observer")
 APPLIERS: Registry[Applier] = Registry("action applier")
+FAULT_EFFECTS: Registry[FaultApplier] = Registry("fault effect applier")
 LOCATED_KINDS = ("conveyor", "buffer", "diverter")
 
 
@@ -35,6 +37,9 @@ class SimPlant:
         self.reach_view = reach_view
         self._sent: dict[str, dict[str, Any]] = {}
         self._located = [m for m in self.layout.machines if m.kind in LOCATED_KINDS and m.footprint]
+        self.effects: dict[str, dict[str, Any]] = {}
+        self._commanded: dict[str, float] = {}  # belt and diverter speeds before fault scaling
+        self._lock_at: dict[str, dict[int, float]] = {}  # joint angles held by joint locks
 
     @property
     def time(self) -> float:
@@ -63,6 +68,22 @@ class SimPlant:
         if changed:
             APPLIERS[spec.kind](self, spec, changed)
             last.update(changed)
+
+    def set_faults(self, machine_id: str, effects: dict[str, Any]) -> None:
+        """Apply the merged effects of a machine's active faults (``{}`` restores it), below its controller.
+
+        Held actions are re-sent afterwards, so they take effect under the new limits.
+        """
+        spec = self.layout.machine(machine_id)
+        self.effects[machine_id] = dict(effects)
+        if spec.kind not in FAULT_EFFECTS:
+            raise KeyError(f"no fault effects for machine kind {spec.kind!r}")
+        FAULT_EFFECTS[spec.kind](self, spec, dict(effects))
+        self._sent.pop(machine_id, None)
+
+    def locked(self, machine_id: str) -> bool:
+        """Whether a machine is locked out by a frozen fault."""
+        return bool(self.effects.get(machine_id, {}).get("locked"))
 
     # privileged state
     def locate(self, x: float, y: float) -> str | None:
@@ -131,6 +152,9 @@ class SimPlant:
             st.machines[did] = {"speed": d.speed, "route": d.route}
         for nid, sensor in w.sensors.items():
             st.machines[nid] = sensor.observe()
+        for mid in self.effects:
+            if self.locked(mid):
+                st.machines.setdefault(mid, {})["locked"] = True
         for bid, belt in w.belts.items():
             st.machines[bid] = {"speed": belt.drive.speed, "top_z": belt.top_z}
         for rid, r in w.robots.items():
@@ -181,6 +205,8 @@ def _observe_robot(plant: SimPlant, spec: MachineSpec) -> Observation:
 
 @APPLIERS.register("robot")
 def _apply_robot(plant: SimPlant, spec: MachineSpec, action: Action) -> None:
+    if plant.locked(spec.machine_id):
+        return  # locked out: ignores every command
     r = plant.world.robots[spec.machine_id]
     if "joint_position" in action:
         r.set_joint_positions(np.asarray(action["joint_position"], float))
@@ -201,13 +227,28 @@ def _observe_belt(plant: SimPlant, spec: MachineSpec) -> Observation:
 @APPLIERS.register("conveyor")
 def _apply_belt(plant: SimPlant, spec: MachineSpec, action: Action) -> None:
     belt = plant.world.belts[spec.machine_id]
-    speed = float(action.get("speed", belt.drive.speed))
+    speed = float(action.get("speed", plant._commanded.get(spec.machine_id, belt.drive.speed)))
     if action.get("enabled") is False:
         speed = 0.0
+    plant._commanded[spec.machine_id] = speed
+    _drive_belt(plant, spec.machine_id)
+
+
+def _drive_belt(plant: SimPlant, mid: str) -> None:
+    """Run a belt at its commanded speed times its fault scale (stopped when locked out)."""
+    belt = plant.world.belts[mid]
+    e = plant.effects.get(mid, {})
+    speed = 0.0 if e.get("locked") else plant._commanded[mid] * float(e.get("speed_scale", 1.0))
     restart = belt.drive.speed == 0.0 and speed != 0.0
     belt.drive.set_speed(speed)
     if restart:
-        plant.wake_on(spec.machine_id)
+        plant.wake_on(mid)
+
+
+@FAULT_EFFECTS.register("conveyor")
+def _fault_belt(plant: SimPlant, spec: MachineSpec, effects: dict[str, Any]) -> None:
+    plant._commanded.setdefault(spec.machine_id, plant.world.belts[spec.machine_id].drive.speed)
+    _drive_belt(plant, spec.machine_id)
 
 
 OBSERVERS.add("buffer", _observe_belt)
@@ -230,10 +271,63 @@ def _observe_diverter(plant: SimPlant, spec: MachineSpec) -> Observation:
 @APPLIERS.register("diverter")
 def _apply_diverter(plant: SimPlant, spec: MachineSpec, action: Action) -> None:
     d = plant.world.diverters[spec.machine_id]
-    if "route" in action:
+    e = plant.effects.get(spec.machine_id, {})
+    if "route" in action and "stuck_route" not in e and not e.get("locked"):
         d.command(str(action["route"]), plant.world.time)
     if "speed" in action:
-        restart = d.speed == 0.0 and float(action["speed"]) != 0.0
-        d.set_speed(float(action["speed"]))
-        if restart:
-            plant.wake_on(spec.machine_id)
+        plant._commanded[spec.machine_id] = float(action["speed"])
+        _drive_diverter(plant, spec.machine_id)
+
+
+def _drive_diverter(plant: SimPlant, mid: str) -> None:
+    d = plant.world.diverters[mid]
+    e = plant.effects.get(mid, {})
+    speed = 0.0 if e.get("locked") else plant._commanded[mid] * float(e.get("speed_scale", 1.0))
+    restart = d.speed == 0.0 and speed != 0.0
+    d.set_speed(speed)
+    if restart:
+        plant.wake_on(mid)
+
+
+@FAULT_EFFECTS.register("diverter")
+def _fault_diverter(plant: SimPlant, spec: MachineSpec, effects: dict[str, Any]) -> None:
+    d = plant.world.diverters[spec.machine_id]
+    plant._commanded.setdefault(spec.machine_id, d.speed)
+    if "stuck_route" in effects:  # stuck where the fault puts it, at once
+        d.route, d.pending = str(effects["stuck_route"]), None
+        d.set_speed(d.speed)
+    _drive_diverter(plant, spec.machine_id)
+
+
+@FAULT_EFFECTS.register("robot")
+def _fault_robot(plant: SimPlant, spec: MachineSpec, effects: dict[str, Any]) -> None:
+    r = plant.world.robots[spec.machine_id]
+    n = len(r.model.arm_joints)
+    lo = _limits(effects.get("joint_lower"), n)
+    hi = _limits(effects.get("joint_upper"), n)
+    held = plant._lock_at.setdefault(spec.machine_id, {})
+    locks = set(effects.get("lock_joints", ()))
+    q = r.joint_positions()
+    for j in list(held):
+        if j not in locks:
+            del held[j]
+    for j in locks:
+        held.setdefault(j, float(q[j]))
+    if held:
+        lo = np.full(n, np.nan) if lo is None else lo
+        hi = np.full(n, np.nan) if hi is None else hi
+        for j, angle in held.items():
+            lo[j], hi[j] = angle, angle
+    r.set_fault(lo, hi, effects.get("joint_velocity_scale"), bool(effects.get("locked")))
+    g = r.gripper
+    if g is not None and hasattr(g, "success_probability"):
+        nominal = plant._commanded.setdefault(f"{spec.machine_id}/suction", float(g.success_probability))
+        g.success_probability = nominal * float(effects.get("suction_success", 1.0))  # type: ignore[attr-defined]
+        if effects.get("drop"):
+            g.command(False)
+
+
+def _limits(values: Any, n: int) -> np.ndarray | None:
+    if values is None:
+        return None
+    return np.array([np.nan if v is None else float(v) for v in values], float)

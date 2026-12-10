@@ -30,6 +30,26 @@ class Recorder(Protocol):
         ...
 
 
+class FaultSource(Protocol):
+    """What the runtime calls on a fault injector (see ``faults.FaultInjector``)."""
+
+    def start(self, runtime: Runtime) -> None:
+        """Bind to the runtime."""
+        ...
+
+    def update(self, now: float) -> None:
+        """Start and repair faults."""
+        ...
+
+    def visible(self, machine_id: str) -> list[dict[str, Any]]:
+        """Active faults on one machine."""
+        ...
+
+    def by_machine(self) -> dict[str, list[dict[str, Any]]]:
+        """Every active fault by machine."""
+        ...
+
+
 @dataclass
 class Binding:
     """One controller and the machines it controls."""
@@ -38,6 +58,7 @@ class Binding:
     machines: list[str]
     period: float
     privileged: bool
+    sees_faults: bool = False
     next_time: float = 0.0
     calls: int = 0
     last: dict[str, Action] = field(default_factory=dict)
@@ -53,6 +74,12 @@ class Runtime:
         self._owner: dict[str, Binding] = {}
         self._started = False
         self.recorders: list[Recorder] = []
+        self.faults: FaultSource | None = None
+
+    def add_faults(self, faults: FaultSource) -> None:
+        """Run a fault injector (``faults.FaultInjector``) on this runtime's plant."""
+        faults.start(self)
+        self.faults = faults
 
     def add_recorder(self, recorder: Recorder) -> None:
         """Record every controller call and tick from now on."""
@@ -66,8 +93,12 @@ class Runtime:
         *,
         period: float | None = None,
         privileged: bool | None = None,
+        sees_faults: bool | None = None,
     ) -> Binding:
-        """Bind ``controller`` to ``machines``; ``period``/``privileged`` override its ``spec()``."""
+        """Bind ``controller`` to ``machines``.
+
+        ``period``, ``privileged`` and ``sees_faults`` override its ``spec()``.
+        """
         spec = controller.spec()
         ids = list(machines)
         known = {m.machine_id for m in self.plant.layout.machines}
@@ -81,6 +112,7 @@ class Runtime:
             ids,
             period if period is not None else spec.period,
             spec.privileged if privileged is None else privileged,
+            spec.sees_faults if sees_faults is None else sees_faults,
         )
         for mid in ids:
             self._owner[mid] = b
@@ -93,6 +125,8 @@ class Runtime:
             o = self.plant.observe(mid)
             if mid in self.ctx.setpoints:
                 o["setpoint"] = self.ctx.setpoints[mid]
+            if binding.sees_faults:
+                o["faults"] = self.faults.visible(mid) if self.faults is not None else []
             obs[mid] = o
         return obs
 
@@ -100,6 +134,8 @@ class Runtime:
         """One tick: run due controllers, apply (held) actions, advance the plant."""
         now = self.plant.time
         self.ctx.time = now
+        if self.faults is not None:
+            self.faults.update(now)
         state = None
         if not self._started:
             for b in self.bindings:
@@ -109,8 +145,10 @@ class Runtime:
         for b in self.bindings:
             if now + 1e-9 < b.next_time:
                 continue
-            if b.privileged:
-                state = state or self.plant.state()
+            if b.privileged and state is None:
+                state = self.plant.state()
+                if self.faults is not None:
+                    state.faults = self.faults.by_machine()
             self.ctx.state = state if b.privileged else None
             obs = self._observe(b)
             actions = b.controller.act(obs, self.ctx)

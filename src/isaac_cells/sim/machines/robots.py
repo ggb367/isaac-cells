@@ -107,6 +107,10 @@ class Robot:
     _link_cache: Transform | None = field(default=None, repr=False)
     _limits: tuple[np.ndarray, np.ndarray] | None = field(default=None, repr=False)
     _jac_cols: np.ndarray = field(default_factory=lambda: np.zeros(0, int), repr=False)
+    fault_lower: np.ndarray | None = None
+    fault_upper: np.ndarray | None = None
+    frozen: bool = False
+    _max_vel: np.ndarray | None = field(default=None, repr=False)
 
     @property
     def robot_path(self) -> str:
@@ -173,12 +177,55 @@ class Robot:
         """Pose of the tool frame (``tool_frame`` plus ``tool_offset``) in the layout frame."""
         return self.link_pose() @ self.tool_in_link
 
+    def effective_limits(self) -> tuple[np.ndarray, np.ndarray]:
+        """Joint limits narrowed by active faults."""
+        lo, hi = self.joint_limits()
+        if self.fault_lower is not None:
+            lo = np.fmax(lo, self.fault_lower)
+        if self.fault_upper is not None:
+            hi = np.fmin(hi, self.fault_upper)
+        return lo, np.maximum(hi, lo)
+
+    def _clip(self, q: np.ndarray) -> np.ndarray:
+        if self.fault_lower is None and self.fault_upper is None:
+            return q
+        lo, hi = self.effective_limits()
+        return np.clip(q, lo, hi)
+
+    def set_fault(
+        self,
+        lower: np.ndarray | None,
+        upper: np.ndarray | None,
+        velocity_scale: float | None,
+        frozen: bool,
+    ) -> None:
+        """Apply fault effects: position limits (NaN = none), a velocity-limit scale, a lockout.
+
+        Limits clip every joint target and bound the IK; the velocity scale changes the joints' physical
+        maximum velocities; a lockout holds the arm where it is and ignores commands.
+        """
+        self.fault_lower, self.fault_upper = lower, upper
+        arm = self._arm
+        if self._max_vel is None:
+            self._max_vel = self.articulation.get_dof_max_velocities(dof_indices=arm).numpy()[0].copy()
+        scale = 1.0 if velocity_scale is None else max(float(velocity_scale), 1e-6)
+        self.articulation.set_dof_max_velocities((self._max_vel * scale)[None], dof_indices=arm)
+        self.frozen = frozen
+        if frozen:
+            self.ee_target = None
+            self._set_mode("position")
+            hold = self.joint_positions()
+            self.articulation.set_dof_position_targets(hold[None], dof_indices=arm)
+        elif lower is not None or upper is not None:
+            q = self.articulation.get_dof_position_targets(dof_indices=arm).numpy()[0]
+            self.articulation.set_dof_position_targets(self._clip(q)[None], dof_indices=arm)
+
     def kinematic_state(self) -> KinematicState:
         """Joint state, limits, tool pose and the tool Jacobian, for IK backends."""
         link = self.link_pose()
         tool = link @ self.tool_in_link
         jac = self.articulation.get_jacobian_matrices().numpy()[0][self._jac_row][:, self._jac_cols]
-        lo, hi = self.joint_limits()
+        lo, hi = self.effective_limits()
         rest = np.asarray(self.model.home, float)
         jac = shift_jacobian(jac, tool.p - link.p)
         return KinematicState(self.joint_positions(), lo, hi, tool, jac, rest)
@@ -190,19 +237,35 @@ class Robot:
             self.mode = mode
 
     def set_joint_positions(self, q: np.ndarray) -> None:
-        """Arm joint position targets; cancels any end-effector target."""
+        """Arm joint position targets (clipped to fault limits); cancels any end-effector target."""
+        if self.frozen:
+            return
         self.ee_target = None
         self._set_mode("position")
-        self.articulation.set_dof_position_targets(np.asarray(q, float)[None], dof_indices=self._arm)
+        q = self._clip(np.asarray(q, float))
+        self.articulation.set_dof_position_targets(q[None], dof_indices=self._arm)
 
     def set_joint_velocities(self, qd: np.ndarray) -> None:
-        """Arm joint velocity targets (switches the arm drives to velocity control)."""
+        """Arm joint velocity targets (switches the arm drives to velocity control).
+
+        A joint at a fault limit gets no velocity past it.
+        """
+        if self.frozen:
+            return
         self.ee_target = None
+        qd = np.asarray(qd, float).copy()
+        if self.fault_lower is not None or self.fault_upper is not None:
+            lo, hi = self.effective_limits()
+            q = self.joint_positions()
+            qd[(q <= lo + 1e-4) & (qd < 0)] = 0.0
+            qd[(q >= hi - 1e-4) & (qd > 0)] = 0.0
         self._set_mode("velocity")
-        self.articulation.set_dof_velocity_targets(np.asarray(qd, float)[None], dof_indices=self._arm)
+        self.articulation.set_dof_velocity_targets(qd[None], dof_indices=self._arm)
 
     def set_ee_pose(self, target: Transform) -> None:
         """Track a tool pose (layout frame); the IK backend runs on every ``update``."""
+        if self.frozen:
+            return
         self._set_mode("position")
         self.ee_target = target
 
@@ -214,7 +277,7 @@ class Robot:
     def update(self, now: float) -> None:
         """One IK step toward the end-effector target, if any."""
         if self.ee_target is not None:
-            q = self.ik(self.kinematic_state(), self.ee_target)
+            q = self._clip(self.ik(self.kinematic_state(), self.ee_target))
             self.articulation.set_dof_position_targets(q[None], dof_indices=self._arm)
 
 

@@ -49,11 +49,12 @@ class ItemState:
 
 @dataclass
 class PlantState:
-    """Privileged plant state: every item, and per-machine status the plant exposes."""
+    """Privileged plant state: every item, per-machine status the plant exposes, and active faults."""
 
     time: float
     items: dict[int, ItemState] = field(default_factory=dict)
     machines: dict[str, dict[str, Any]] = field(default_factory=dict)
+    faults: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
 class Plant(Protocol):
@@ -90,10 +91,15 @@ class Plant(Protocol):
 
 @dataclass
 class ControllerSpec:
-    """How a controller runs: control period (s) and whether it may read privileged state."""
+    """How a controller runs.
+
+    Control period (s); whether it may read privileged state (which includes active faults); whether its
+    observations show its machines' faults (key ``faults``).
+    """
 
     period: float = 0.1
     privileged: bool = False
+    sees_faults: bool = False
 
 
 class Controller(Protocol):
