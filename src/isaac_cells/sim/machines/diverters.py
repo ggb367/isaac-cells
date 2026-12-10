@@ -17,6 +17,7 @@ from isaac_cells.layout.spec import MachineSpec
 
 from ..config import SimConfig
 from ..stage import box_collider, kinematic_body, physics_material
+from .belt_visuals import BELT_VISUALS
 from .conveyors import BeltDrive, SurfaceMotion
 
 
@@ -98,12 +99,13 @@ def build_diverter(stage: Usd.Stage, spec: MachineSpec, path: str, cfg: SimConfi
     top = float(spec.params.get("top_z", cfg.belt_top_z))
     width = float(spec.params["width"])
     body = kinematic_body(stage, path, spec.pose, z=top - cfg.belt_thickness / 2)
-    box_collider(
+    surface = box_collider(
         stage,
         f"{path}/surface",
         (width, width, cfg.belt_thickness),
         material=physics_material(stage, "belt", cfg.belt_friction),
     )
+    BELT_VISUALS[cfg.belt_visual](stage, path, width, width, cfg.belt_thickness / 2, [surface], cfg)
     motions = {p.name: exit_motion(p.pose.yaw, width / 2) for p in spec.ports_of("exit")}
     first = "straight" if "straight" in motions else next(iter(motions))
     drive = BeltDrive(body, motions[first])

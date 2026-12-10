@@ -27,7 +27,8 @@ def scenarios() -> dict[str, dict]:
 
 @pytest.mark.isaac
 @pytest.mark.parametrize(
-    "name", ["straight", "curve_90", "diverter_alternate", "belt_disabled", "realtime_5_cells"]
+    "name",
+    ["straight", "track_visual", "curve_90", "diverter_alternate", "belt_disabled", "realtime_5_cells"],
 )
 def test_scenario(scenarios: dict[str, dict], name: str) -> None:
     assert name in scenarios, f"scenario {name} did not report"

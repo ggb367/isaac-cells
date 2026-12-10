@@ -72,3 +72,14 @@ Each entry: the call, where it lives in the installed package, the doc link, and
 | `RigidPrim.get_world_poses()` (experimental) | `isaacsim.core.experimental.prims` | Each call builds several `wp.array`s: about 0.5 ms. Called per robot and per observer it dominated a closed-loop run (4.5 s of 25 s profiled). `ItemPool.poses()` and `Robot.link_pose()` now cache once per physics step; `World` invalidates after each step. Joint limits are static and read once. |
 | `omni.replicator.core.create.render_product(camera, resolution)` | `extscache/omni.replicator.core-1.13.38/.../scripts/create.py:1434` | Returns a `HydraTexture`; `.destroy()` frees its VRAM. |
 | `rep.AnnotatorRegistry.get_annotator("rgb")`, `.attach([rp])`, `.get_data()`, `.detach([rp])` | same, `scripts/annotators.py:2412, 1706` | `get_data()` is an (H, W, 4) uint8 RGBA array after the first rendered frame. Frames render only on `app.update()`, so the world must step in `step_mode="app"` while recording. New stages have no lights: `sim.render.add_lights`. |
+
+## Conveyor pieces as belt visuals (2026-12-10)
+
+| Call / asset | Where | Notes |
+|---|---|---|
+| `ConveyorBelt_A06.usd` | `Isaac/Props/Conveyors/` | Straight belt piece, 2.0 m along +x from x = 0, 1.15 m wide overall; its `Belt` surface is 0.90 m wide with top at z = 1.781. Root carries translate/scale/rotateXYZ ops (double precision). The frame's upright posts reach z = 2.311 and are in the same `Body` subset as the side rails. Legs at the far end only. Colliders: `Belt` mesh and `Collisions/*`. |
+| `ConveyorBelt_A02/A05/A08/...` | same | Low (1.17 m) roller variants: no `Belt` prim. |
+| `UsdGeom.Mesh.GetHoleIndicesAttr()` | USD | RTX honours hole faces; set as an override on a referenced piece to hide faces (used to cut the posts above the belt) without copying the asset. |
+| `UsdGeom.Imageable.MakeInvisible()` | USD | An invisible collider still collides in PhysX. |
+| `inputs:texture_translate` | `OgnIsaacConveyor.cpp` | How the conveyor node scrolls the belt texture; it must mirror writes into Fabric for the renderer to see them. Not used yet. |
+

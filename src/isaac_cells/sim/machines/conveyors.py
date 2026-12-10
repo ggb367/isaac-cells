@@ -24,6 +24,7 @@ from isaac_cells.registry import Registry
 
 from ..config import SimConfig
 from ..stage import box_collider, kinematic_body, physics_material
+from .belt_visuals import BELT_VISUALS
 
 
 @dataclass(frozen=True)
@@ -134,6 +135,8 @@ def build_belt(stage: Usd.Stage, spec: MachineSpec, path: str, cfg: SimConfig) -
             box_collider(stage, f"{path}/segment_{k:02d}", (chord, width, t), seg, material)
         motion = SurfaceMotion(linear=(0.0, 0.0, 0.0), angular_z=1.0 / side)
     else:
-        box_collider(stage, f"{path}/surface", (float(spec.params["length"]), width, t), material=material)
+        length = float(spec.params["length"])
+        surface = box_collider(stage, f"{path}/surface", (length, width, t), material=material)
+        BELT_VISUALS[cfg.belt_visual](stage, path, length, width, t / 2, [surface], cfg)
         motion = SurfaceMotion()
     return Belt(spec, body, BELT_DRIVES[cfg.belt_drive](body, motion), top)

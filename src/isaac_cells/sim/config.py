@@ -18,6 +18,10 @@ class SimConfig:
     step_mode: Literal["physics", "app"] = "physics"
     gpu_dynamics: bool = False
     belt_drive: str = "surface_velocity"
+    belt_visual: str = "box"
+    belt_track_asset: str = "Isaac/Props/Conveyors/ConveyorBelt_A06.usd"
+    belt_track_surface: str = "Belt"
+    belt_track_post_cut: float | None = 0.06
     belt_top_z: float = 0.8
     belt_thickness: float = 0.1
     belt_friction: tuple[float, float] = (0.8, 0.7)

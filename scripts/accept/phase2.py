@@ -45,6 +45,57 @@ def straight(n: int) -> dict:
     }
 
 
+def track_visual(n: int) -> dict:
+    """Conveyor pieces as the belt's look: physics unchanged, pieces never collide, posts hidden."""
+    from pxr import Usd, UsdGeom, UsdPhysics
+
+    from isaac_cells.sim.builder import build
+    from isaac_cells.sim.config import SimConfig
+
+    speed, length, mix = 0.5, 6.0, {"cube_box_26cm": 1.0}
+    world = build(
+        straight_line(length, speed),
+        SimConfig(belt_visual="track"),
+        item_mix=mix,
+        sources={"src": {"rate": 12, "limit": n}},
+    )
+    belt = world.stage.GetPrimAtPath(world.machine_path("belt"))
+    pieces = list(belt.GetChild("track").GetChildren())
+    live = [
+        p.GetPath()
+        for piece in pieces
+        for p in Usd.PrimRange(piece)
+        if p.HasAPI(UsdPhysics.CollisionAPI) and UsdPhysics.CollisionAPI(p).GetCollisionEnabledAttr().Get()
+    ]
+    holes = sum(
+        len(UsdGeom.Mesh(p).GetHoleIndicesAttr().Get() or [])
+        for piece in pieces
+        for p in Usd.PrimRange(piece)
+        if p.IsA(UsdGeom.Mesh)
+    )
+    hidden = UsdGeom.Imageable(belt.GetChild("surface")).ComputeVisibility() == UsdGeom.Tokens.invisible
+    world.start_belts()
+    world.run(length / speed * 1.5 + 60.0 / 12 * n)
+    arrivals = world.sinks["sink"].arrivals
+    expected = (length - (0.26 / 2 + world.cfg.spawn_gap)) / speed
+    times = [a.time - a.record.spawned_at for a in arrivals]
+    worst = max(abs(t - expected) / expected for t in times) if times else math.inf
+    return {
+        "pieces": len(pieces),
+        "live_piece_colliders": [str(p) for p in live],
+        "hidden_post_faces": holes,
+        "collider_box_hidden": hidden,
+        "arrived": len(arrivals),
+        "worst_rel_error": round(worst, 4),
+        "pass": len(pieces) == 3
+        and not live
+        and holes > 0
+        and hidden
+        and len(arrivals) == n
+        and worst <= 0.10,
+    }
+
+
 def curve(n: int) -> dict:
     from isaac_cells.layout import machines as mk
     from isaac_cells.layout.builder import LayoutBuilder
@@ -181,6 +232,7 @@ def main() -> int:
     q = args.quick
     scenarios = {
         "straight": lambda: straight(2 if q else 5),
+        "track_visual": lambda: track_visual(2),
         "curve_90": lambda: curve(10 if q else 50),
         "diverter_alternate": lambda: diverter(10 if q else 50),
         "belt_disabled": disabled,
