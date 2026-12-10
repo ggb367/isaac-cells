@@ -92,6 +92,8 @@ class ScriptedPickPlace:
     margin: float = 0.05
     tool_radius: float = 0.08
     rise_timeout: float = 3.0
+    place_press: float = 0.012
+    settle: float = 0.15
     speed: float = 1.2
     tolerance: float = 0.02
     press: float = 0.01
@@ -145,7 +147,9 @@ class ScriptedPickPlace:
         (r0, a0, z0), (r1, a1, z1) = _polar(arm.target, arm.base), _polar(goal, arm.base)
         if arm.angle is None or arm.home_angle is None:
             arm.home_angle = arm.angle = _polar(arm.home, arm.base)[1] if arm.home is not None else a0
-        a0 = arm.angle  # unwrapped: swing the way that stays within half a turn of home (no joint wind-up)
+        # start from where the target is (other phases set it directly), unwrapped next to the last angle so
+        # the swing stays within half a turn of home (no joint wind-up)
+        a0 += 2 * np.pi * round((arm.angle - a0) / (2 * np.pi))
         a1 += 2 * np.pi * round((arm.home_angle - a1) / (2 * np.pi))
         da = a1 - a0
         d = np.array([r1 - r0, da * max(r0, r1, 0.3), z1 - z0])
@@ -233,7 +237,8 @@ class ScriptedPickPlace:
                 arm.low_z, arm.low_since = float(tool[2]), now
             # risen, or risen as far as it can
             if tool[2] >= goal[2] - 0.05 or now - arm.low_since > self.stall_time:
-                arm.lift_z = min(arm.lift_z, float(tool[2]))
+                assert arm.place is not None  # never carry lower than over the place belt
+                arm.lift_z = max(min(arm.lift_z, float(tool[2])), float(arm.place[2]) + self.hover)
                 self._enter(arm, MOVE, now)
         elif arm.phase == MOVE:
             others = {k: x for k, x in items.items() if k != arm.item}
@@ -253,17 +258,18 @@ class ScriptedPickPlace:
             if np.linalg.norm((goal - tool)[:2]) <= self.tolerance * 2 and tool[2] >= goal[2] - 0.05:
                 arm.low_z, arm.low_since = float(tool[2]), now
                 self._enter(arm, LOWER, now)
-        elif arm.phase == LOWER:
+        elif arm.phase == LOWER:  # set the item down on the belt (press into it), let go once it rests
             assert arm.place is not None
-            self._go(arm, arm.place, dt)
+            down = arm.place - np.array([0.0, 0.0, self.place_press])
+            self._go(arm, down, dt)
             if tool[2] < arm.low_z - 0.002:
                 arm.low_z, arm.low_since = float(tool[2]), now
             stalled = now - arm.low_since > self.stall_time  # the item rests on the belt already
-            if np.linalg.norm(arm.place - tool) <= self.tolerance or stalled:
+            if tool[2] <= down[2] + 0.005 or stalled:
                 self._enter(arm, RELEASE, now)
         elif arm.phase == RELEASE:
             grip = False
-            if holding is None:
+            if holding is None and now - arm.since >= self.settle:  # hold still while the item settles
                 if arm.item is not None:
                     arm.placed.add(arm.item)
                 self._enter(arm, RETREAT, now)
@@ -361,7 +367,7 @@ class ScriptedPickPlace:
         dt: float,
         now: float = 0.0,
     ) -> None:
-        """Follow ``waypoints`` no lower than ``req``; below it, rise straight up first.
+        """Follow ``waypoints`` no lower than ``req``; below it, climb first (see ``_rise_point``).
 
         After ``rise_timeout`` without reaching ``req`` (out of reach), it goes on anyway (counted in
         ``unsafe``).
@@ -371,7 +377,7 @@ class ScriptedPickPlace:
             if arm.rise_since is None:
                 arm.rise_since = now
             if now - arm.rise_since < self.rise_timeout or now == 0.0:
-                self._go(arm, np.array([arm.target[0], arm.target[1], req]), dt)
+                self._go(arm, self._rise_point(arm, req), dt)
                 return
             if arm.rise_since > -np.inf:  # count each give-up once
                 arm.unsafe += 1
@@ -381,6 +387,25 @@ class ScriptedPickPlace:
         goal = waypoints[0].copy()
         goal[2] = max(float(goal[2]), req)
         self._go(arm, goal, dt)
+
+    def _rise_point(self, arm: _Arm, req: float) -> np.ndarray:
+        """Where to climb to ``req``: up, and in toward the base if out past ``swing_radius``.
+
+        Near the base the arm reaches higher and is off the belt, so it does not wait over oncoming items. It
+        pulls in across the belt only, never back against the belt's motion.
+        """
+        assert arm.target is not None
+        goal = np.array([arm.target[0], arm.target[1], req])
+        if arm.base is not None:
+            r, a, _ = _polar(arm.target, arm.base)
+            if r > self.swing_radius:
+                d = arm.base[:2] + self.swing_radius * np.array([np.cos(a), np.sin(a)]) - goal[:2]
+                v = arm.belt_v[:2]
+                if float(np.hypot(*v)) > 0.05:  # never back against the belt, into the items behind
+                    u = v / float(np.hypot(*v))
+                    d -= min(0.0, float(d @ u)) * u
+                goal[:2] += d
+        return goal
 
     def _neighbour_velocity(
         self, arm: _Arm, tool: np.ndarray, items: Mapping[int, Mapping[str, Any]], dt: float
