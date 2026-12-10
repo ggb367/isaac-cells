@@ -60,7 +60,9 @@ class CentralController:
     flow: FlowParams = field(default_factory=lambda: FlowParams(bin_s=4.0, horizon_s=80.0))
     robot_cycle: float | None = 8.0
     reach_margin: float = 0.85
-    min_window: float = 0.25
+    min_window: float = 0.8
+    stop_window: float = 0.3
+    keep_margin: float = 0.9
     place_height: float = 0.01
     route_bins: int = 10
     plan: FlowPlan | None = None
@@ -185,8 +187,10 @@ class CentralController:
         if total <= 1e-9:
             return m.ports_of("exit")[0].name
         n = sum(sent.values()) + 1
-        open_ports = [k for k in share if not self._full(exits.get(k), state)] or list(share)
-        return max(open_ports, key=lambda k: share[k] / total * n - sent[k])
+        open_ports = [k for k in exits if not self._full(exits[k], state)] or list(exits)
+        serving = [k for k in open_ports if exits[k] in self._serves]
+        open_ports = serving or open_ports  # overflow only when every exit toward a robot is full
+        return max(open_ports, key=lambda k: share.get(k, 0.0) / total * n - sent[k])
 
     def _stopped(
         self, belts: list[str], routes: Mapping[str, str], layout: LayoutSpec, state: PlantState
@@ -247,7 +251,7 @@ class CentralController:
         if not robots or self._last_chance.get(mid) is False or self._layout is None:
             return False
         layout = self._layout
-        margin = self.min_window + speed * self.period
+        margin = self.stop_window + speed * self.period
         for it in state.items.values():
             if it.machine != mid or it.held_by is not None or not _flat(it):
                 continue  # a tipped item cannot be gripped: let it pass rather than stop the belt for it
@@ -265,24 +269,32 @@ class CentralController:
             sp["pick"] for sp in ctx.setpoints.values() if isinstance(sp, dict) and sp.get("pick") is not None
         }
         order = sorted(self._picks, key=lambda r: -plan.robot_rate(r, bins=3))  # the plan's choice first
+        buried = self._buried(state)
         for rid in order:
             belts = self._picks[rid]
             robot = layout.machine(rid)
             sp = ctx.setpoints.get(rid) or {}
             current = state.items.get(sp.get("pick", -1))
-            if current is not None and (current.held_by == rid or self._pickable(robot, current, layout)):
+            if current is not None and (
+                current.held_by == rid
+                or (self._pickable(robot, current, layout) and current.item_id not in buried)
+            ):
                 continue
             if current is None or current.held_by not in (None, rid):
                 ctx.setpoints[rid] = None
             if float(state.machines.get(rid, {}).get("capacity", 1.0)) <= 0:
                 continue
-            best: tuple[float, ItemState] | None = None
+            # the item leaving reach first; one under a taller neighbour only if nothing else (a wrist
+            # would land on the neighbour)
+            options: list[tuple[bool, float, ItemState]] = []
             for it in state.items.values():
                 if it.item_id in taken or it.held_by is not None or it.machine not in belts or not _flat(it):
                     continue
                 left = self._time_left(robot, it, layout)
-                if left is not None and left >= self.min_window and (best is None or left < best[0]):
-                    best = (left, it)
+                need = 0.0 if it.machine in self._indexed else self.min_window  # a stopped item can wait
+                if left is not None and left >= need:
+                    options.append((it.item_id in buried, left, it))
+            best = min(options, key=lambda o: (o[0], o[1]))[1:] if options else None
             if best is None:
                 ctx.setpoints[rid] = None
                 continue
@@ -293,10 +305,34 @@ class CentralController:
                 "place": self._place_point(robot, item, layout, state),
             }
 
-    def _pickable(self, robot: MachineSpec, it: ItemState, layout: LayoutSpec) -> bool:
-        return it.machine in self._picks[robot.machine_id] and self._time_left(robot, it, layout) is not None
+    def _buried(self, state: PlantState, taller: float = 0.1) -> set[int]:
+        """Items touching a neighbour more than ``taller`` metres higher (a wrist would land on it)."""
+        free = [it for it in state.items.values() if it.held_by is None and it.machine is not None]
+        out: set[int] = set()
+        for a in free:
+            top_a = a.position[2] + max(a.size_m) / 2
+            for b in free:
+                if b is a or b.position[2] + max(b.size_m) / 2 <= top_a + taller:
+                    continue
+                gap = math.hypot(a.position[0] - b.position[0], a.position[1] - b.position[1])
+                if gap < (math.hypot(*a.size_m[:2]) + math.hypot(*b.size_m[:2])) / 2 + 0.05:
+                    out.add(a.item_id)
+                    break
+        return out
 
-    def _time_left(self, robot: MachineSpec, it: ItemState, layout: LayoutSpec) -> float | None:
+    def _pickable(self, robot: MachineSpec, it: ItemState, layout: LayoutSpec) -> bool:
+        """Keep an assignment while the item is on a belt inside the robot's reach.
+
+        That holds even after it passes onto the next belt: the robot is already on its way.
+        """
+        if it.machine is None or layout.machine(it.machine).kind not in ("conveyor", "buffer"):
+            return False
+        dist = math.hypot(it.position[0] - robot.pose.x, it.position[1] - robot.pose.y)
+        return dist <= float(robot.params["reach"]) * self.keep_margin
+
+    def _time_left(
+        self, robot: MachineSpec, it: ItemState, layout: LayoutSpec, margin: float | None = None
+    ) -> float | None:
         """Metres of belt the item still travels inside the robot's (shrunk) reach; None if outside it."""
         if it.machine is None:
             return None
@@ -305,7 +341,8 @@ class CentralController:
         s = along(belt, it.position[0], it.position[1])
         if line is None or s is None:
             return None
-        window = chord(robot.pose.xy, float(robot.params["reach"]) * self.reach_margin, *line)
+        shrink = self.reach_margin if margin is None else margin
+        window = chord(robot.pose.xy, float(robot.params["reach"]) * shrink, *line)
         if window is None or not window[0] <= s <= window[1]:
             return None
         return window[1] - s
