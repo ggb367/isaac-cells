@@ -5,10 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
 from isaacsim.core.simulation_manager import SimulationManager
 from pxr import Usd
 
 from isaac_cells.layout.spec import LayoutSpec
+from isaac_cells.sensors import ItemPoses, Sensor
 
 from .app import get_app
 from .config import SimConfig
@@ -32,6 +34,7 @@ class World:
     robots: dict[str, Robot] = field(default_factory=dict)
     sources: dict[str, Source] = field(default_factory=dict)
     sinks: dict[str, Sink] = field(default_factory=dict)
+    sensors: dict[str, Sensor] = field(default_factory=dict)
     pool: ItemPool | None = None
     unbuilt: list[str] = field(default_factory=list)
     source_settings: dict[str, dict] = field(default_factory=dict)
@@ -81,6 +84,18 @@ class World:
         """Advance by ``seconds`` of simulated time."""
         self.step(round(seconds / self.cfg.physics_dt))
 
+    def item_poses(self, active: list[int] | None = None) -> ItemPoses:
+        """Active items' ids, poses and sizes (layout frame), for sensors."""
+        if self.pool is None:
+            return ItemPoses.empty()
+        slots = self.pool.active() if active is None else active
+        if not slots:
+            return ItemPoses.empty()
+        pos, quat = self.pool.poses()
+        ids = [r.item_id for r in (self.pool.records[s] for s in slots) if r is not None]
+        sizes = [self.pool.size_m[s] for s in slots]
+        return ItemPoses(np.array(ids), pos[slots], quat[slots], np.array(sizes, float))
+
     def _update_items(self, dt: float) -> None:
         now = self.time
         positions = self.pool.positions() if self.pool is not None else None
@@ -93,6 +108,10 @@ class World:
                 robot.gripper.update(now, self.pool)
         if self.pool is None or positions is None:
             return
+        if self.sensors:
+            poses = self.item_poses(active)
+            for sensor in self.sensors.values():
+                sensor.update(now, poses)
         for sink in self.sinks.values():
             removed = set(sink.update(now, self.pool, positions, active))
             active = [s for s in active if s not in removed]

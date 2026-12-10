@@ -10,5 +10,5 @@ jobs:
       - run: uv pip install --python .venv -e ".[dev]"
       - run: .venv/bin/ruff check .
       - run: .venv/bin/ruff format --check .
-      - run: .venv/bin/pyright src/isaac_cells/layout src/isaac_cells/control src/isaac_cells/faults src/isaac_cells/record src/isaac_cells/items src/isaac_cells/robots src/isaac_cells/spatial.py src/isaac_cells/registry.py
+      - run: .venv/bin/pyright src/isaac_cells/layout src/isaac_cells/control src/isaac_cells/faults src/isaac_cells/record src/isaac_cells/sensors src/isaac_cells/metrics src/isaac_cells/items src/isaac_cells/robots src/isaac_cells/spatial.py src/isaac_cells/registry.py
       - run: .venv/bin/pytest tests/unit

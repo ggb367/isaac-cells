@@ -9,9 +9,25 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 from .interface import Action, ControlContext, Controller, Plant, context_graph
+
+
+class Recorder(Protocol):
+    """What the runtime calls on a recorder (see ``record.EpisodeRecorder``)."""
+
+    def start(self, runtime: Runtime) -> None:
+        """Bind to the runtime."""
+        ...
+
+    def on_act(self, time: float, binding: Binding, obs: Any, actions: Any) -> None:
+        """One controller call: what it saw and returned."""
+        ...
+
+    def on_tick(self, runtime: Runtime) -> None:
+        """After every tick."""
+        ...
 
 
 @dataclass
@@ -36,6 +52,12 @@ class Runtime:
         self.ctx = ControlContext(plant.time, plant.layout, context_graph(plant.layout))
         self._owner: dict[str, Binding] = {}
         self._started = False
+        self.recorders: list[Recorder] = []
+
+    def add_recorder(self, recorder: Recorder) -> None:
+        """Record every controller call and tick from now on."""
+        recorder.start(self)
+        self.recorders.append(recorder)
 
     def attach(
         self,
@@ -90,7 +112,10 @@ class Runtime:
             if b.privileged:
                 state = state or self.plant.state()
             self.ctx.state = state if b.privileged else None
-            actions = b.controller.act(self._observe(b), self.ctx)
+            obs = self._observe(b)
+            actions = b.controller.act(obs, self.ctx)
+            for r in self.recorders:
+                r.on_act(now, b, obs, actions)
             b.calls += 1
             b.next_time = max(b.next_time + b.period, now)
             if actions:
@@ -105,10 +130,23 @@ class Runtime:
                 self.plant.apply(mid, action)
         self.plant.advance(self.plant.tick)
 
-    def run(self, seconds: float, on_tick: Callable[[Runtime], None] | None = None) -> None:
-        """Run for ``seconds`` of simulated time; ``on_tick`` is called after every tick (for recording)."""
+    def run(
+        self,
+        seconds: float,
+        on_tick: Callable[[Runtime], None] | None = None,
+        recorder: Recorder | None = None,
+    ) -> None:
+        """Run for ``seconds`` of simulated time.
+
+        ``on_tick`` is called after every tick; ``recorder`` is added for this and later runs (close it
+        yourself).
+        """
+        if recorder is not None and recorder not in self.recorders:
+            self.add_recorder(recorder)
         end = self.plant.time + seconds - 1e-9
         while self.plant.time < end:
             self.step()
+            for r in self.recorders:
+                r.on_tick(self)
             if on_tick is not None:
                 on_tick(self)

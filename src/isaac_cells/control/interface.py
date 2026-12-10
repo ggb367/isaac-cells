@@ -16,6 +16,8 @@ import networkx as nx
 from isaac_cells.layout.graph import layout_graph
 from isaac_cells.layout.spec import LayoutSpec
 
+from .events import EventBus
+
 Observation = dict[str, Any]
 Action = dict[str, Any]
 
@@ -116,7 +118,8 @@ class ControlContext:
 
     ``graph`` is the layout graph; ``state`` is privileged plant state (``None`` unless the controller is
     privileged); ``setpoints`` holds targets supervisors (or the central controller) give machines, which also
-    appear in each machine's observation under ``setpoint``.
+    appear in each machine's observation under ``setpoint``; ``events`` is the event bus (faults, repairs,
+    lockouts, switchovers).
     """
 
     time: float
@@ -124,6 +127,7 @@ class ControlContext:
     graph: nx.Graph
     state: PlantState | None = None
     setpoints: dict[str, Any] = field(default_factory=dict)
+    events: EventBus = field(default_factory=EventBus)
 
     def neighbors(self, machine_id: str, hops: int = 1) -> list[str]:
         """Machines within ``hops`` edges of ``machine_id`` (direction ignored), excluding itself."""

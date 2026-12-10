@@ -180,3 +180,38 @@ def robot(
         params={"reach": reach, "cycle_time": cycle_time, **params},
         footprint=Footprint(base_size, base_size),
     )
+
+
+def photo_eye(machine_id: str, belt: MachineSpec, at: float = 0.5, *, height: float = 0.05) -> MachineSpec:
+    """A photo eye across a straight ``belt`` (already placed), ``at`` a fraction of its length.
+
+    The beam spans the belt width plus 5 cm each side, ``height`` above the belt top (``top_z`` param, or
+    0.8 m).
+    """
+    line = belt.centreline()
+    if line is None or belt.footprint is None:
+        raise ValueError(f"{belt.machine_id} is not a straight belt")
+    (ax, ay), (bx, by) = line
+    px, py = ax + (bx - ax) * at, ay + (by - ay) * at
+    half = belt.footprint.width / 2 + 0.05
+    nx, ny = -math.sin(belt.pose.yaw), math.cos(belt.pose.yaw)
+    z = float(belt.params.get("top_z", 0.8)) + height
+    beam = [[px - nx * half, py - ny * half], [px + nx * half, py + ny * half]]
+    return MachineSpec(
+        machine_id,
+        "sensor",
+        "sensor/photo_eye",
+        Pose(px, py, z, belt.pose.yaw),
+        params={"sensor": "photo_eye", "beam": beam, "height": z, "watches": belt.machine_id},
+    )
+
+
+def zone(machine_id: str, pose: Pose, length: float, width: float, **params: Any) -> MachineSpec:
+    """A zone sensor: a ``length`` by ``width`` floor rectangle at ``pose``."""
+    return MachineSpec(
+        machine_id,
+        "sensor",
+        "sensor/zone",
+        pose,
+        params={"sensor": "zone", "length": length, "width": width, **params},
+    )

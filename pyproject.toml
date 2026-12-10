@@ -26,8 +26,11 @@ dependencies = [
 [project.optional-dependencies]
 # Isaac Sim itself; install torch first from the cu128 index (see README).
 sim = ["isaacsim[all,extscache]==6.2.0.0"]
-lab = []  # Isaac Lab 3.0 adapter: filled in at Phase 8.
+lab = []  # Isaac Lab 3.0 adapter: only if GPU-parallel training is needed (see docs/BUILD_PLAN.md).
+record = ["zarr>=3"]  # episode recorder arrays
+rl = ["gymnasium>=1.0", "pettingzoo>=1.24"]  # environment wrappers
 dev = [
+    "isaac-cells[record,rl]",
     "pytest>=8.0",
     "ruff>=0.8",
     "pyright>=1.1.390",

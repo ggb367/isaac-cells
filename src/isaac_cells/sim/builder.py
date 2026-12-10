@@ -1,7 +1,7 @@
 """Build a ``LayoutSpec`` into the stage: every machine at ``<root>/Layout/<machine_id>`` (root ``/World``).
 
-Each machine kind has a builder in ``BUILDERS``; kinds without one (sensors until Phase 6) are listed in
-``World.unbuilt``.
+Each machine kind has a builder in ``BUILDERS``; kinds without one are listed in ``World.unbuilt``. Sensors
+are not prims: they cast against item poses each item update (``isaac_cells.sensors``).
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from pxr import Usd, UsdGeom
 from isaac_cells.items.sampler import ItemSampler
 from isaac_cells.layout.spec import LayoutSpec, MachineSpec
 from isaac_cells.registry import Registry
+from isaac_cells.sensors import make_sensor
 
 from .config import SimConfig
 from .items.pool import ItemPool
@@ -54,6 +55,11 @@ def _robot(world: World, spec: MachineSpec, path: str) -> None:
 @BUILDERS.register("sink")
 def _sink(world: World, spec: MachineSpec, path: str) -> None:
     world.sinks[spec.machine_id] = Sink(spec)
+
+
+@BUILDERS.register("sensor")
+def _sensor(world: World, spec: MachineSpec, path: str) -> None:
+    world.sensors[spec.machine_id] = make_sensor(spec)
 
 
 @BUILDERS.register("source")

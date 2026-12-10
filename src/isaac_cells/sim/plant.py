@@ -93,7 +93,11 @@ class SimPlant:
         }
 
     def state(self) -> PlantState:
-        """Every active item, plus source rates, belt speeds and heights, and robot status."""
+        """Privileged state: every active item and each machine's status.
+
+        Source rates and blocked time, belt and diverter speeds, robot status, sink counts and arrivals
+        ``(item_id, spawned_at, arrived_at)``, and sensor readings.
+        """
         w = self.world
         st = PlantState(w.time)
         if w.pool is not None:
@@ -113,7 +117,20 @@ class SimPlant:
                     held.get(slot),
                 )
         for sid, src in w.sources.items():
-            st.machines[sid] = {"rate": src.rate / 60.0}
+            st.machines[sid] = {
+                "rate": src.rate / 60.0,
+                "blocked_time": src.blocked_time,
+                "spawned": src.spawned,
+            }
+        for kid, sink in w.sinks.items():
+            st.machines[kid] = {
+                "count": sink.count,
+                "arrivals": [(a.record.item_id, a.record.spawned_at, a.time) for a in sink.arrivals],
+            }
+        for did, d in w.diverters.items():
+            st.machines[did] = {"speed": d.speed, "route": d.route}
+        for nid, sensor in w.sensors.items():
+            st.machines[nid] = sensor.observe()
         for bid, belt in w.belts.items():
             st.machines[bid] = {"speed": belt.drive.speed, "top_z": belt.top_z}
         for rid, r in w.robots.items():
@@ -194,6 +211,13 @@ def _apply_belt(plant: SimPlant, spec: MachineSpec, action: Action) -> None:
 
 
 OBSERVERS.add("buffer", _observe_belt)
+
+
+@OBSERVERS.register("sensor")
+def _observe_sensor(plant: SimPlant, spec: MachineSpec) -> Observation:
+    return plant.world.sensors[spec.machine_id].observe()
+
+
 APPLIERS.add("buffer", _apply_belt)
 
 
