@@ -18,6 +18,8 @@ from typing import Any
 
 import numpy as np
 
+from isaac_cells.spatial import quat_from_yaw, quat_mul
+
 from ..interface import Action, ControlContext, ControllerSpec, Observation
 
 IDLE, APPROACH, DESCEND, LIFT, MOVE, OVER, LOWER, RELEASE, RETREAT = (
@@ -48,6 +50,11 @@ class _Arm:
     home_angle: float | None = None
     low_z: float = 0.0
     belt_v: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    held_size: np.ndarray | None = None
+    rise_since: float | None = None
+    unsafe: int = 0
+    seen: dict[int, tuple[float, np.ndarray]] = field(default_factory=dict)
+    vel: dict[int, np.ndarray] = field(default_factory=dict)
     prev_pos: dict[int, np.ndarray] = field(default_factory=dict)
     low_since: float = 0.0
     orientation: tuple[float, ...] | None = None
@@ -82,6 +89,9 @@ class ScriptedPickPlace:
     wait_offset: float = 0.5
     neighbour_radius: float = 0.6
     swing_radius: float = 0.55
+    margin: float = 0.05
+    tool_radius: float = 0.08
+    rise_timeout: float = 3.0
     speed: float = 1.2
     tolerance: float = 0.02
     press: float = 0.01
@@ -160,6 +170,7 @@ class ScriptedPickPlace:
                 arm.base = np.asarray(o["base_position"], float)
         assert arm.home is not None and arm.target is not None
         items: Mapping[int, Mapping[str, Any]] = o.get("items", {})
+        self._track(arm, items, now)
         holding = o.get("holding")
         sp = o.get("setpoint") or {}
         grip = arm.phase in (DESCEND, LIFT, MOVE, OVER, LOWER)
@@ -167,7 +178,7 @@ class ScriptedPickPlace:
         near = float(np.linalg.norm(arm.target - tool)) <= self.tolerance * 2
 
         if arm.phase == IDLE:
-            self._go(arm, arm.home, dt)
+            self._go_clear(arm, tool, [arm.home], self._tool_req(arm, tool, [arm.home], items), dt)
             pick = sp.get("pick")
             if pick is not None and pick in items and pick not in arm.placed and sp.get("place") is not None:
                 arm.item, arm.place = int(pick), np.asarray(sp["place"], float)
@@ -179,17 +190,18 @@ class ScriptedPickPlace:
             assert item is not None
             pos = np.asarray(item["position"], float)
             top = pos + np.array([0.0, 0.0, float(item["size"][2]) / 2])
-            v = self._velocity(arm, int(arm.item or 0), pos, now)
+            v = self._velocity(arm, int(arm.item if arm.item is not None else -1), pos, now)
             goal = top + v * self.lead
             goal[2] = self._clear_height(pos, float(top[2]), items) + self.hover  # above taller neighbours
-            self._go(arm, goal, dt)
+            others = {k: x for k, x in items.items() if k != arm.item}
+            self._go_clear(arm, tool, [goal], self._tool_req(arm, tool, [goal], others), dt)
             if np.linalg.norm((goal - tool)[:2]) <= self.tolerance * 2 and abs(goal[2] - tool[2]) < 0.05:
                 self._enter(arm, DESCEND, now)
         elif arm.phase == DESCEND:
             assert item is not None
             pos = np.asarray(item["position"], float)
             top = pos + np.array([0.0, 0.0, float(item["size"][2]) / 2])
-            v = self._velocity(arm, int(arm.item or 0), pos, now)
+            v = self._velocity(arm, int(arm.item if arm.item is not None else -1), pos, now)
             goal = top + v * self.lead - np.array([0.0, 0.0, self.press])
             assert arm.target is not None
             arm.target[:2] = goal[:2]  # follow the item horizontally at once, come down at the speed limit
@@ -199,10 +211,12 @@ class ScriptedPickPlace:
                 arm.belt_v = v.copy()
                 arm.prev_pos = {}
                 assert arm.place is not None
-                others = {k: v for k, v in items.items() if k != arm.item}
-                held_h = float(item["size"][2])
-                clear = self._clear_height(pos, 0.0, others) + held_h + 0.02  # held item over its neighbours
-                arm.lift_z = max(float(arm.place[2]), float(tool[2]), clear) + self.hover
+                others = {k: x for k, x in items.items() if k != arm.item}
+                arm.held_size = np.asarray(item["size"], float)
+                clear = self._clear_height(pos, 0.0, others) + float(arm.held_size[2]) + 0.02
+                path = self._transfer_path(arm, tool)
+                arm.lift_z = max(float(arm.place[2]) + self.hover, float(tool[2]), clear + self.hover)
+                arm.lift_z = max(arm.lift_z, self._held_req(arm, tool, path, others))
                 arm.low_z, arm.low_since = float(tool[2]), now
                 self._enter(arm, LIFT, now)
             elif now - arm.since > self.timeout:
@@ -211,6 +225,8 @@ class ScriptedPickPlace:
         elif arm.phase == LIFT:  # rise while moving with the items around it, so none of them hits it
             assert arm.target is not None
             arm.target[:2] += self._neighbour_velocity(arm, tool, items, dt)[:2] * dt
+            others = {k: x for k, x in items.items() if k != arm.item}
+            arm.lift_z = max(arm.lift_z, self._held_req(arm, tool, self._transfer_path(arm, tool), others))
             goal = np.array([arm.target[0], arm.target[1], arm.lift_z])
             self._go(arm, goal, dt)
             if tool[2] > arm.low_z + 0.002:
@@ -220,22 +236,21 @@ class ScriptedPickPlace:
                 arm.lift_z = min(arm.lift_z, float(tool[2]))
                 self._enter(arm, MOVE, now)
         elif arm.phase == MOVE:
-            goal = self._wait_point(arm)
-            if arm.base is not None:  # pull in before swinging, so the item does not sweep over the belts
-                r_t, a_t, _ = _polar(tool, arm.base)
-                a_g = _polar(goal, arm.base)[1]
-                turn = abs((a_g - a_t + np.pi) % (2 * np.pi) - np.pi)
-                if turn > 0.2 and r_t > self.swing_radius + 0.05:
-                    r = self.swing_radius
-                    goal = np.array([arm.base[0] + r * np.cos(a_t), arm.base[1] + r * np.sin(a_t), goal[2]])
-            self._go(arm, goal, dt)
-            if np.linalg.norm(goal - tool) <= self.tolerance * 2 and self._clear(arm, items):
+            others = {k: x for k, x in items.items() if k != arm.item}
+            path = self._transfer_path(arm, tool)[:-1]  # (pull-in point,) wait point
+            req = self._held_req(arm, tool, path, others)
+            self._go_clear(arm, tool, path, max(req, arm.lift_z), dt, now)
+            goal = path[-1]
+            if np.linalg.norm((goal - tool)[:2]) <= self.tolerance * 2 and self._clear(arm, items, tool):
+                arm.lift_z = max(arm.lift_z, float(tool[2]))
                 self._enter(arm, OVER, now)
         elif arm.phase == OVER:
             assert arm.place is not None
+            others = {k: x for k, x in items.items() if k != arm.item}
             goal = np.array([arm.place[0], arm.place[1], arm.lift_z])
-            self._go(arm, goal, dt)
-            if np.linalg.norm(goal - tool) <= self.tolerance * 2:
+            req = self._held_req(arm, tool, [goal], others)
+            self._go_clear(arm, tool, [goal], max(req, arm.lift_z), dt, now)
+            if np.linalg.norm((goal - tool)[:2]) <= self.tolerance * 2 and tool[2] >= goal[2] - 0.05:
                 arm.low_z, arm.low_since = float(tool[2]), now
                 self._enter(arm, LOWER, now)
         elif arm.phase == LOWER:
@@ -249,7 +264,8 @@ class ScriptedPickPlace:
         elif arm.phase == RELEASE:
             grip = False
             if holding is None:
-                arm.placed.add(int(arm.item or -1))
+                if arm.item is not None:
+                    arm.placed.add(arm.item)
                 self._enter(arm, RETREAT, now)
         elif arm.phase == RETREAT:
             goal = np.array([tool[0], tool[1], arm.home[2]])
@@ -261,7 +277,110 @@ class ScriptedPickPlace:
             arm.aborts += 1
             self._enter(arm, RETREAT, now)
             grip = False
-        return {"ee_pose": (tuple(arm.target), arm.orientation), "gripper": grip}
+        return {"ee_pose": (tuple(arm.target), self._orientation(arm)), "gripper": grip}
+
+    def _orientation(self, arm: _Arm) -> tuple[float, ...]:
+        """Home tool orientation turned about z by the arm's swing, so a held item turns with the robot."""
+        if arm.base is None or arm.home_angle is None or arm.target is None or arm.orientation is None:
+            return tuple(arm.orientation or (1.0, 0.0, 0.0, 0.0))
+        a = _polar(arm.target, arm.base)[1]
+        ref = arm.angle if arm.angle is not None else arm.home_angle
+        a += 2 * np.pi * round((ref - a) / (2 * np.pi))
+        return tuple(float(x) for x in quat_mul(quat_from_yaw(a - arm.home_angle), arm.orientation))
+
+    def _transfer_path(self, arm: _Arm, tool: np.ndarray) -> list[np.ndarray]:
+        """Waypoints from the tool to the place point: pull in (if the swing is large), wait point, place."""
+        assert arm.place is not None
+        wait = self._wait_point(arm)
+        path = [wait, np.array([arm.place[0], arm.place[1], wait[2]])]
+        if arm.base is not None:
+            r_t, a_t, _ = _polar(tool, arm.base)
+            turn = abs((_polar(wait, arm.base)[1] - a_t + np.pi) % (2 * np.pi) - np.pi)
+            if turn > 0.2 and r_t > self.swing_radius + 0.05:
+                r = self.swing_radius
+                pull = arm.base[:2] + r * np.array([np.cos(a_t), np.sin(a_t)])
+                path.insert(0, np.array([pull[0], pull[1], wait[2]]))
+        return path
+
+    def _samples(self, arm: _Arm, start: np.ndarray, waypoints: list[np.ndarray]) -> np.ndarray:
+        """Horizontal points along the path ``_go`` takes through ``waypoints`` (arcs about the base)."""
+        pts, a_prev = [np.asarray(start, float)[:2]], None
+        cur = np.asarray(start, float)
+        for wp in waypoints:
+            if arm.base is None:
+                pts += [cur[:2] + (wp[:2] - cur[:2]) * f for f in np.linspace(0, 1, 9)[1:]]
+            else:
+                (r0, a0, _), (r1, a1, _) = _polar(cur, arm.base), _polar(wp, arm.base)
+                if a_prev is not None:
+                    a0 = a_prev
+                elif arm.angle is not None:
+                    a0 += 2 * np.pi * round((arm.angle - a0) / (2 * np.pi))
+                ref = arm.home_angle if arm.home_angle is not None else a0
+                a1 += 2 * np.pi * round((ref - a1) / (2 * np.pi))
+                for f in np.linspace(0, 1, 13)[1:]:
+                    r, a = r0 + (r1 - r0) * f, a0 + (a1 - a0) * f
+                    pts.append(arm.base[:2] + r * np.array([np.cos(a), np.sin(a)]))
+                a_prev = a1
+            cur = np.asarray(wp, float)
+        return np.array(pts)
+
+    def _req(
+        self, pts: np.ndarray, radius: float, hang: float, items: Mapping[int, Mapping[str, Any]]
+    ) -> float:
+        """Lowest tool height keeping a body (``radius``, hanging ``hang`` below the tool) clear of items."""
+        if not items:
+            return 0.0
+        pos = np.array([it["position"] for it in items.values()], float)
+        size = np.array([it["size"] for it in items.values()], float)
+        reach = radius + np.hypot(size[:, 0], size[:, 1]) / 2 + self.margin
+        d = np.hypot(pts[:, None, 0] - pos[None, :, 0], pts[:, None, 1] - pos[None, :, 1])
+        ahead = d[1:].min(axis=0) if len(pts) > 1 else d[0]
+        near = (ahead < reach) & (ahead < d[0] - 0.01)  # only items the path comes closer to
+        if not near.any():
+            return 0.0
+        return float(np.max(pos[near, 2] + size[near].max(axis=1) / 2)) + hang + self.margin
+
+    def _held_req(
+        self, arm: _Arm, tool: np.ndarray, waypoints: list[np.ndarray], items: Mapping[int, Mapping[str, Any]]
+    ) -> float:
+        size = arm.held_size if arm.held_size is not None else np.zeros(3)
+        radius = float(np.hypot(size[0], size[1])) / 2 + 0.05  # held off-centre by up to a few cm
+        return self._req(self._samples(arm, tool, waypoints), radius, float(np.max(size)), items)
+
+    def _tool_req(
+        self, arm: _Arm, tool: np.ndarray, waypoints: list[np.ndarray], items: Mapping[int, Mapping[str, Any]]
+    ) -> float:
+        return self._req(self._samples(arm, tool, waypoints), self.tool_radius, 0.0, items)
+
+    def _go_clear(
+        self,
+        arm: _Arm,
+        tool: np.ndarray,
+        waypoints: list[np.ndarray],
+        req: float,
+        dt: float,
+        now: float = 0.0,
+    ) -> None:
+        """Follow ``waypoints`` no lower than ``req``; below it, rise straight up first.
+
+        After ``rise_timeout`` without reaching ``req`` (out of reach), it goes on anyway (counted in
+        ``unsafe``).
+        """
+        assert arm.target is not None
+        if tool[2] < req - 0.03 and float(np.linalg.norm((waypoints[0] - tool)[:2])) > self.tolerance * 2:
+            if arm.rise_since is None:
+                arm.rise_since = now
+            if now - arm.rise_since < self.rise_timeout or now == 0.0:
+                self._go(arm, np.array([arm.target[0], arm.target[1], req]), dt)
+                return
+            if arm.rise_since > -np.inf:  # count each give-up once
+                arm.unsafe += 1
+                arm.rise_since = -np.inf
+        else:
+            arm.rise_since = None
+        goal = waypoints[0].copy()
+        goal[2] = max(float(goal[2]), req)
+        self._go(arm, goal, dt)
 
     def _neighbour_velocity(
         self, arm: _Arm, tool: np.ndarray, items: Mapping[int, Mapping[str, Any]], dt: float
@@ -302,16 +421,38 @@ class ScriptedPickPlace:
             p[:2] += d / n * min(self.wait_offset, n * 0.5)
         return p
 
-    def _clear(self, arm: _Arm, items: Mapping[int, Mapping[str, Any]]) -> bool:
-        """No other item within ``clearance`` (plus its half length) of the place point, horizontally."""
+    def _track(self, arm: _Arm, items: Mapping[int, Mapping[str, Any]], now: float) -> None:
+        """Update every visible item's velocity estimate (for predicting the place spot)."""
+        for iid, it in items.items():
+            p = np.asarray(it["position"], float)
+            prev = arm.seen.get(iid)
+            if prev is not None and now - prev[0] > 1e-6:
+                v = (p - prev[1]) / (now - prev[0])
+                arm.vel[iid] = 0.7 * arm.vel.get(iid, v) + 0.3 * v
+            arm.seen[iid] = (now, p)
+        for gone in set(arm.seen) - set(items):
+            arm.seen.pop(gone, None)
+            arm.vel.pop(gone, None)
+
+    def _clear(self, arm: _Arm, items: Mapping[int, Mapping[str, Any]], tool: np.ndarray) -> bool:
+        """No other item near the place point, now or before the held item would be down.
+
+        Near: within ``clearance`` plus its half length, horizontally; items move on at their velocity.
+        """
         assert arm.place is not None
+        travel = float(np.linalg.norm((arm.place - tool)[:2])) + max(0.0, float(tool[2] - arm.place[2]))
+        horizon = travel / self.speed + self.stall_time + 0.5
         for iid, it in items.items():
             if iid == arm.item:
                 continue
             p = np.asarray(it["position"], float)
+            v = arm.vel.get(iid, np.zeros(3))
             reach = self.clearance + max(it["size"][:2]) / 2 + 0.2
-            if np.linalg.norm(p[:2] - arm.place[:2]) < reach and abs(p[2] - arm.place[2]) < 0.6:
-                return False
+            if abs(p[2] - arm.place[2]) >= 0.6:
+                continue
+            for t in np.linspace(0.0, horizon, 6):
+                if np.linalg.norm(p[:2] + v[:2] * t - arm.place[:2]) < reach:
+                    return False
         return True
 
     def phase(self, robot: str) -> str:
