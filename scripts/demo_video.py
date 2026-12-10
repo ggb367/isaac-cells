@@ -63,7 +63,10 @@ def record(name: str, make, writer, seconds: float, fps: int, resolution: tuple[
     from isaac_cells.sim.render import VideoCamera, add_lights
 
     layout = make()
-    world = build(layout, sources={"source": {"rate": 20, "burst": 3}}, item_mix=MIX)
+    from isaac_cells.sim.config import SimConfig
+
+    cfg = SimConfig(belt_visual="track")  # conveyor pieces as the belts' look
+    world = build(layout, cfg, sources={"source": {"rate": 20, "burst": 3}}, item_mix=MIX)
     world.start_belts()
     add_lights(world.stage)
     runtime = Runtime(SimPlant(world))
