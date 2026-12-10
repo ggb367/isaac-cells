@@ -86,7 +86,7 @@ def merge(effects: list[Effects]) -> Effects:
                 continue
             if k in out and (k.endswith("_scale") or k == "suction_success"):
                 out[k] = out[k] * v
-            elif k == "lock_joints" and k in out:
+            elif k in ("lock_joints", "blocked_zones") and k in out:
                 out[k] = sorted(set(out[k]) | set(v))
             elif k in ("joint_lower", "joint_upper") and k in out:
                 pick = max if k == "joint_lower" else min
@@ -98,3 +98,9 @@ def merge(effects: list[Effects]) -> Effects:
             else:
                 out[k] = v
     return out
+
+
+@FAULT_MODELS.register("buffer_zone_blocked")
+def buffer_zone_blocked(p: dict[str, Any]) -> Effects:
+    """Buffer zones ``zones`` (indices, upstream first) stopped: a jammed zone."""
+    return {"blocked_zones": [int(z) for z in p["zones"]]}

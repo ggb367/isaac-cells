@@ -16,7 +16,7 @@ import networkx as nx
 from isaac_cells.layout.graph import layout_graph
 from isaac_cells.layout.spec import LayoutSpec
 
-from .events import EventBus
+from .events import Event, EventBus
 
 Observation = dict[str, Any]
 Action = dict[str, Any]
@@ -125,7 +125,8 @@ class ControlContext:
     ``graph`` is the layout graph; ``state`` is privileged plant state (``None`` unless the controller is
     privileged); ``setpoints`` holds targets supervisors (or the central controller) give machines, which also
     appear in each machine's observation under ``setpoint``; ``events`` is the event bus (faults, repairs,
-    lockouts, switchovers).
+    lockouts, switchovers); ``standby`` holds the spares not switched in; ``runtime`` is the running
+    ``Runtime`` (supervisors use it to switch spares).
     """
 
     time: float
@@ -134,12 +135,53 @@ class ControlContext:
     state: PlantState | None = None
     setpoints: dict[str, Any] = field(default_factory=dict)
     events: EventBus = field(default_factory=EventBus)
+    standby: set[str] = field(default_factory=set)
+    runtime: Any = None
 
     def neighbors(self, machine_id: str, hops: int = 1) -> list[str]:
         """Machines within ``hops`` edges of ``machine_id`` (direction ignored), excluding itself."""
         g = self.graph.to_undirected(as_view=True) if self.graph.is_directed() else self.graph
         dist = nx.single_source_shortest_path_length(g, machine_id, cutoff=hops)
         return sorted(m for m, d in dist.items() if 0 < d <= hops)
+
+
+Setpoint = Any
+
+
+@dataclass
+class SupervisorSpec:
+    """How a supervisor runs.
+
+    Replanning ``period`` (s), ``detection_delay`` (s) before it learns of a fault or repair event, and the
+    machines whose setpoints it may write (``None``: any).
+    """
+
+    period: float = 5.0
+    detection_delay: float = 0.0
+    machines: list[str] | None = None
+
+
+class Supervisor(Protocol):
+    """Plant-level code above the controllers: reads privileged state and events, writes setpoints."""
+
+    def spec(self) -> SupervisorSpec:
+        """Period, detection delay, machines."""
+        ...
+
+    def reset(self, ctx: ControlContext) -> None:
+        """Called once before the first ``plan``."""
+        ...
+
+    def on_event(self, event: Event, ctx: ControlContext) -> None:
+        """An event, ``detection_delay`` after it happened."""
+        ...
+
+    def plan(self, state: PlantState, ctx: ControlContext) -> Mapping[str, Setpoint] | None:
+        """Setpoints by machine (``None`` removes one), or ``None`` for no change.
+
+        Called every ``period`` and right after each detected event.
+        """
+        ...
 
 
 def context_graph(layout: LayoutSpec) -> nx.Graph:

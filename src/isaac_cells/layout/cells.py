@@ -37,7 +37,9 @@ class CellTemplate:
         ids = {m.machine_id: f"{cell_id}_{m.machine_id}" for m in self.layout.machines}
         for m in self.layout.machines:
             own = copy.deepcopy(m)  # placed machines never share mutable params with the template
-            builder.add(replace(own, machine_id=ids[m.machine_id], cell=cell_id), (pose @ m.pose).rounded())
+            covers = [ids.get(c, c) for c in own.covers]
+            placed = replace(own, machine_id=ids[m.machine_id], cell=cell_id, covers=covers)
+            builder.add(placed, (pose @ m.pose).rounded())
         for c in self.layout.connections:
             builder.connect(ids[c.from_machine], ids[c.to_machine], c.exit_port, c.entry_port)
         return ids
@@ -79,6 +81,7 @@ def pick_cell(
     geometry: PickCellGeometry | None = None,
     belt_speed: float = 0.3,
     max_belt_speed: float = 0.6,
+    spares: tuple[int, ...] = (),
 ) -> CellTemplate:
     """Robots in a row beside a feed line, each placing onto its own output belt.
 
@@ -89,6 +92,9 @@ def pick_cell(
     ``overlap`` is the shared fraction of neighbouring robots' pick bands on the feed line, in [0, 1):
     the band is ``2 * sqrt(reach^2 - arm_lane^2)`` and robots stand ``band * (1 - overlap)`` apart
     (at least ``min_base_distance``). ``reach`` is the robot's nominal reach.
+
+    ``spares`` lists robots (1-based) that get a spare: a standby robot (``robot_<i>_spare``, covering
+    ``robot_<i>``) mirrored across the feed line, with its own output belt and sink (``spare_sink_<i>``).
     """
     g = geometry or PickCellGeometry()
     if not 0.0 <= overlap < 1.0:
@@ -139,7 +145,25 @@ def pick_cell(
                 b.connect(feed, rid)
         b.connect(rid, outs[i])
 
+    for i in spares:
+        if not 1 <= i <= n_robots:
+            raise ValueError(f"no robot {i} to give a spare (robots 1 to {n_robots})")
+        station, (start, stop) = stations[i - 1], (out_edges[i - 1], out_edges[i])
+        sid, out = f"robot_{i}_spare", f"out_{i}_spare"
+        m = mk.conveyor(out, um(stop - start), w, speed=belt_speed, max_speed=max_belt_speed, fed=False)
+        b.add(m, Pose((start + stop) / 2, -g.out_lane))
+        b.attach(mk.sink(f"spare_sink_{i}", w, depth=g.sink_depth), mk.ENTRY, out, mk.EXIT)
+        spare = mk.robot(sid, robot, reach=reach)
+        spare.standby, spare.covers = True, [f"robot_{i}"]
+        b.add(spare, Pose(station, -g.arm_lane, 0.0, math.pi / 2))
+        for feed in feeds:
+            if _reaches(b, sid, feed):
+                b.connect(feed, sid)
+        b.connect(sid, out)
+
     params = {"robot": robot, "n_robots": n_robots, "reach": reach, "overlap": overlap, "band": band}
+    if spares:
+        params["spares"] = list(spares)
     return CellTemplate(
         "pick_cell", b.build(), entry=("link", mk.ENTRY), exit=(feeds[-1], mk.EXIT), params=params
     )

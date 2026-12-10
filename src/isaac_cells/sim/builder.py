@@ -21,6 +21,7 @@ from .config import SimConfig
 from .items.pool import ItemPool
 from .items.sink import Sink
 from .items.source import Source
+from .machines.buffers import build_buffer
 from .machines.conveyors import build_belt
 from .machines.diverters import build_diverter
 from .machines.robots import build_robot
@@ -36,7 +37,9 @@ def _belt(world: World, spec: MachineSpec, path: str) -> None:
     world.belts[spec.machine_id] = build_belt(world.stage, spec, path, world.cfg)
 
 
-BUILDERS.add("buffer", _belt)
+@BUILDERS.register("buffer")
+def _buffer(world: World, spec: MachineSpec, path: str) -> None:
+    world.buffers[spec.machine_id] = build_buffer(world.stage, spec, path, world.cfg)
 
 
 @BUILDERS.register("diverter")

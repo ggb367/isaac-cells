@@ -11,7 +11,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from .interface import Action, ControlContext, Controller, Plant, context_graph
+from .events import Event
+from .interface import Action, ControlContext, Controller, Plant, PlantState, Supervisor, context_graph
 
 
 class Recorder(Protocol):
@@ -51,6 +52,19 @@ class FaultSource(Protocol):
 
 
 @dataclass
+class SupervisorBinding:
+    """One supervisor, its period and detection delay."""
+
+    supervisor: Supervisor
+    period: float
+    detection_delay: float
+    machines: list[str] | None
+    next_time: float = 0.0
+    calls: int = 0
+    pending: list[Event] = field(default_factory=list)
+
+
+@dataclass
 class Binding:
     """One controller and the machines it controls."""
 
@@ -75,6 +89,64 @@ class Runtime:
         self._started = False
         self.recorders: list[Recorder] = []
         self.faults: FaultSource | None = None
+        self.supervisors: list[SupervisorBinding] = []
+        self.ctx.standby = {m.machine_id for m in plant.layout.machines if m.standby}
+        self.ctx.runtime = self
+        self.ctx.events.subscribe(self._on_event)
+
+    def attach_supervisor(
+        self,
+        supervisor: Supervisor,
+        *,
+        period_s: float | None = None,
+        detection_delay_s: float | None = None,
+    ) -> SupervisorBinding:
+        """Run a supervisor; ``period_s`` and ``detection_delay_s`` override its ``spec()``."""
+        spec = supervisor.spec()
+        b = SupervisorBinding(
+            supervisor,
+            spec.period if period_s is None else period_s,
+            spec.detection_delay if detection_delay_s is None else detection_delay_s,
+            spec.machines,
+        )
+        self.supervisors.append(b)
+        return b
+
+    def _on_event(self, event: Event) -> None:
+        for sb in self.supervisors:
+            sb.pending.append(event)
+
+    # spares
+    def switch_in(self, spare: str, covered: str) -> None:
+        """Take ``spare`` off standby and bind it to ``covered``'s controller."""
+        owner = self._owner.get(covered)
+        self.ctx.standby.discard(spare)
+        if owner is not None and spare not in owner.machines:
+            owner.machines.append(spare)
+            self._owner[spare] = owner
+        self.ctx.events.publish(Event(self.plant.time, "switchover", spare, {"covers": covered}))
+
+    def switch_out(self, spare: str, covered: str | None = None) -> None:
+        """Return ``spare`` to standby: unbind it; its last action is dropped."""
+        owner = self._owner.pop(spare, None)
+        if owner is not None:
+            owner.machines.remove(spare)
+            owner.last.pop(spare, None)
+        self.ctx.setpoints.pop(spare, None)
+        self.ctx.standby.add(spare)
+        self.ctx.events.publish(Event(self.plant.time, "handback", spare, {"covers": covered}))
+
+    def privileged_state(self) -> PlantState:
+        """Plant state plus active faults; spares on standby and locked-out machines get capacity 0."""
+        state = self.plant.state()
+        if self.faults is not None:
+            state.faults = self.faults.by_machine()
+        for mid in self.ctx.standby:
+            state.machines.setdefault(mid, {}).update(standby=True, capacity=0.0)
+        for st in state.machines.values():
+            if st.get("locked"):
+                st["capacity"] = 0.0
+        return state
 
     def add_faults(self, faults: FaultSource) -> None:
         """Run a fault injector (``faults.FaultInjector``) on this runtime's plant."""
@@ -122,6 +194,8 @@ class Runtime:
     def _observe(self, binding: Binding) -> dict[str, dict[str, Any]]:
         obs = {}
         for mid in binding.machines:
+            if mid in self.ctx.standby:
+                continue  # a spare on standby is not observed and gets no actions
             o = self.plant.observe(mid)
             if mid in self.ctx.setpoints:
                 o["setpoint"] = self.ctx.setpoints[mid]
@@ -137,6 +211,8 @@ class Runtime:
         if self.faults is not None:
             self.faults.update(now)
         state = None
+        for sb in self.supervisors:
+            state = self._supervise(sb, now, state)
         if not self._started:
             for b in self.bindings:
                 self.ctx.state = self.plant.state() if b.privileged else None
@@ -146,9 +222,7 @@ class Runtime:
             if now + 1e-9 < b.next_time:
                 continue
             if b.privileged and state is None:
-                state = self.plant.state()
-                if self.faults is not None:
-                    state.faults = self.faults.by_machine()
+                state = self.privileged_state()
             self.ctx.state = state if b.privileged else None
             obs = self._observe(b)
             actions = b.controller.act(obs, self.ctx)
@@ -165,8 +239,40 @@ class Runtime:
                     b.last[mid] = dict(action)
         for b in self.bindings:
             for mid, action in b.last.items():
-                self.plant.apply(mid, action)
+                if mid not in self.ctx.standby:
+                    self.plant.apply(mid, action)
         self.plant.advance(self.plant.tick)
+
+    def _supervise(self, sb: SupervisorBinding, now: float, state: PlantState | None) -> PlantState | None:
+        """Deliver detected events; plan every period and after each detected event."""
+        if not sb.calls and sb.next_time == 0.0:
+            self.ctx.state = state = state or self.privileged_state()
+            sb.supervisor.reset(self.ctx)
+        due = [e for e in sb.pending if e.time + sb.detection_delay <= now + 1e-9]
+        if due:
+            sb.pending = [e for e in sb.pending if e not in due]
+            for e in due:
+                sb.supervisor.on_event(e, self.ctx)
+        if not due and now + 1e-9 < sb.next_time:
+            return state
+        state = state or self.privileged_state()
+        self.ctx.state = state
+        setpoints = sb.supervisor.plan(state, self.ctx)
+        sb.calls += 1
+        if now + 1e-9 >= sb.next_time:
+            sb.next_time = max(sb.next_time + sb.period, now)
+        for mid, sp in (setpoints or {}).items():
+            if sb.machines is not None and mid not in sb.machines:
+                raise ValueError(f"supervisor wrote a setpoint for {mid!r}, which it may not command")
+            if sp is None:
+                self.ctx.setpoints.pop(mid, None)
+            else:
+                self.ctx.setpoints[mid] = sp
+        for r in self.recorders:
+            on_plan = getattr(r, "on_plan", None)
+            if on_plan is not None:
+                on_plan(now, sb, setpoints)
+        return state
 
     def run(
         self,

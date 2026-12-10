@@ -37,8 +37,13 @@ class SimPlant:
         self.reach_view = reach_view
         self._sent: dict[str, dict[str, Any]] = {}
         self._located = [m for m in self.layout.machines if m.kind in LOCATED_KINDS and m.footprint]
+        self._next = {c.from_machine: c.to_machine for c in self.layout.connections if c.by_ports}
+        self._exits: dict[str, list[Any]] = {}
+        for c in self.layout.connections:
+            if c.by_ports:
+                self._exits.setdefault(c.from_machine, []).append(c)
         self.effects: dict[str, dict[str, Any]] = {}
-        self._commanded: dict[str, float] = {}  # belt and diverter speeds before fault scaling
+        self._commanded: dict[str, Any] = {}  # belt, buffer and diverter speeds before fault scaling
         self._lock_at: dict[str, dict[int, float]] = {}  # joint angles held by joint locks
 
     @property
@@ -150,6 +155,14 @@ class SimPlant:
             }
         for did, d in w.diverters.items():
             st.machines[did] = {"speed": d.speed, "route": d.route}
+        for fid, buf in w.buffers.items():
+            st.machines[fid] = {
+                "speed": max(buf.speeds) if buf.speeds else 0.0,
+                "zone_speed": list(buf.speeds),
+                "zones": buf.n_zones,
+                "n_items": sum(len(z) for z in buf.items()),
+                "top_z": buf.top_z,
+            }
         for nid, sensor in w.sensors.items():
             st.machines[nid] = sensor.observe()
         for mid in self.effects:
@@ -251,21 +264,83 @@ def _fault_belt(plant: SimPlant, spec: MachineSpec, effects: dict[str, Any]) -> 
     _drive_belt(plant, spec.machine_id)
 
 
-OBSERVERS.add("buffer", _observe_belt)
-
-
 @OBSERVERS.register("sensor")
 def _observe_sensor(plant: SimPlant, spec: MachineSpec) -> Observation:
     return plant.world.sensors[spec.machine_id].observe()
 
 
-APPLIERS.add("buffer", _apply_belt)
+def running(plant: SimPlant, machine_id: str) -> bool:
+    """Whether a machine takes items on (a belt, buffer entry zone or diverter surface moving)."""
+    w = plant.world
+    if plant.locked(machine_id):
+        return False
+    if machine_id in w.belts:
+        return w.belts[machine_id].drive.speed != 0.0
+    if machine_id in w.buffers:
+        return w.buffers[machine_id].speeds[0] != 0.0
+    if machine_id in w.diverters:
+        return w.diverters[machine_id].speed != 0.0
+    return True  # sinks and anything else accept items
+
+
+@OBSERVERS.register("buffer")
+def _observe_buffer(plant: SimPlant, spec: MachineSpec) -> Observation:
+    buf = plant.world.buffers[spec.machine_id]
+    nxt = plant._next.get(spec.machine_id)
+    return {
+        "zone_speed": list(buf.speeds),
+        "zone_blocked": [e.blocked for e in buf.eyes],
+        "zone_eye_item": [e.blocked_by for e in buf.eyes],
+        "zone_items": buf.items(),
+        "release": True if nxt is None else running(plant, nxt),
+        "speed": max(buf.speeds) if buf.speeds else 0.0,
+    }
+
+
+@APPLIERS.register("buffer")
+def _apply_buffer(plant: SimPlant, spec: MachineSpec, action: Action) -> None:
+    buf = plant.world.buffers[spec.machine_id]
+    cmd = list(plant._commanded.get(spec.machine_id, buf.speeds))
+    if "speed" in action:
+        cmd = [float(action["speed"])] * buf.n_zones
+    if "zone_speed" in action:
+        cmd = [float(v) for v in action["zone_speed"]]
+    if action.get("enabled") is False:
+        cmd = [0.0] * buf.n_zones
+    plant._commanded[spec.machine_id] = cmd
+    _drive_buffer(plant, spec.machine_id)
+
+
+def _drive_buffer(plant: SimPlant, mid: str) -> None:
+    """Zone speeds: commanded, times the fault scale; blocked zones and locked buffers stopped."""
+    buf = plant.world.buffers[mid]
+    e = plant.effects.get(mid, {})
+    scale = 0.0 if e.get("locked") else float(e.get("speed_scale", 1.0))
+    blocked = set(e.get("blocked_zones", ()))
+    speeds = [0.0 if k in blocked else v * scale for k, v in enumerate(plant._commanded[mid])]
+    if buf.set_speeds(speeds):
+        plant.wake_on(mid)
+
+
+@FAULT_EFFECTS.register("buffer")
+def _fault_buffer(plant: SimPlant, spec: MachineSpec, effects: dict[str, Any]) -> None:
+    plant._commanded.setdefault(spec.machine_id, list(plant.world.buffers[spec.machine_id].speeds))
+    _drive_buffer(plant, spec.machine_id)
 
 
 @OBSERVERS.register("diverter")
 def _observe_diverter(plant: SimPlant, spec: MachineSpec) -> Observation:
-    d = plant.world.diverters[spec.machine_id]
-    return {"route": d.route, "pending": d.pending[0] if d.pending else None, "speed": d.speed}
+    w = plant.world
+    d = w.diverters[spec.machine_id]
+    occupied = w.pool is not None and d.occupied(w.pool.positions(), w.pool.active())
+    exits = {c.exit_port: running(plant, c.to_machine) for c in plant._exits.get(spec.machine_id, [])}
+    return {
+        "route": d.route,
+        "pending": d.pending[0] if d.pending else None,
+        "speed": d.speed,
+        "occupied": occupied,
+        "exits_open": exits,
+    }
 
 
 @APPLIERS.register("diverter")
@@ -331,3 +406,4 @@ def _limits(values: Any, n: int) -> np.ndarray | None:
     if values is None:
         return None
     return np.array([np.nan if v is None else float(v) for v in values], float)
+

@@ -14,6 +14,7 @@ Layout of ``<dir>`` (a Zarr v3 group):
   numeric fields of fixed shape are numeric arrays, anything else (dicts, None, varying shapes) is JSON text;
 - ``actions/time``, ``actions/machine``, ``actions/json``: every action a controller returned, in order;
 - ``events/json``: every event on ``ctx.events``;
+- ``plans/time``, ``plans/json``: every supervisor plan (its setpoints);
 - ``samples/time`` and ``samples/<name>``: periodic plant samples (items in transit, sink counts).
 
 Recording buffers in memory and writes at ``close()``; episodes are minutes long.
@@ -72,6 +73,7 @@ class EpisodeRecorder:
     )
     _actions: list[tuple[float, str, str]] = field(default_factory=list)
     _events: list[str] = field(default_factory=list)
+    _plans: list[tuple[float, str]] = field(default_factory=list)
     _samples: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))
     _layout: LayoutSpec | None = None
     _next_sample: float = 0.0
@@ -96,6 +98,12 @@ class EpisodeRecorder:
                 rows[k].append(v)
         for mid, a in (actions or {}).items():
             self._actions.append((time, mid, json.dumps(jsonable(a))))
+
+    def on_plan(self, time: float, binding: Any, setpoints: Mapping[str, Any] | None) -> None:
+        """Record one supervisor plan (its setpoints)."""
+        if setpoints:
+            name = type(binding.supervisor).__name__
+            self._plans.append((time, json.dumps({"supervisor": name, "setpoints": jsonable(setpoints)})))
 
     def on_event(self, event: Event) -> None:
         """Record one event."""
@@ -129,6 +137,8 @@ class EpisodeRecorder:
         _write(root, "actions/machine", [a[1] for a in self._actions], numeric=False)
         _write(root, "actions/json", [a[2] for a in self._actions], numeric=False)
         _write(root, "events/json", self._events, numeric=False)
+        _write(root, "plans/time", [p[0] for p in self._plans], numeric=True)
+        _write(root, "plans/json", [p[1] for p in self._plans], numeric=False)
         for name, values in self._samples.items():
             _write(root, f"samples/{name}", values)
         return Path(self.path)

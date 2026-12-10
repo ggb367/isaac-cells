@@ -235,3 +235,110 @@ def solve(
                 key = (label[0], label[1], int(u[-1]))
                 plan.flows[key] = plan.flows.get(key, 0.0) + f / p.scale
     return plan
+
+
+# Static maximum flow (the central replanner) ------------------------------------------------------------
+
+NOMINAL_RATES: dict[str, float] = {"conveyor": 3.0, "buffer": 3.0, "diverter": 3.0}  # items/s by kind
+
+
+@dataclass
+class MaxFlowPlan:
+    """Steady-state item rates (items/s) on each connection ``(from, to)`` and through each machine."""
+
+    value: float = 0.0
+    edges: dict[tuple[str, str], float] = field(default_factory=dict)
+    through: dict[str, float] = field(default_factory=dict)
+
+    def split(self, layout: LayoutSpec, diverter: str) -> dict[str, float]:
+        """Share of a diverter's items per exit port; even over open exits when no flow passes."""
+        exits = {c.exit_port: c.to_machine for c in layout.connections if c.from_machine == diverter}
+        flows = {
+            port: self.edges.get((diverter, nxt), 0.0) for port, nxt in exits.items() if port is not None
+        }
+        total = sum(flows.values())
+        if total <= 1e-12:
+            return {port: 1.0 / len(flows) for port in flows} if flows else {}
+        return {port: f / total for port, f in flows.items()}
+
+
+def machine_capacity(m: MachineSpec, p: FlowParams | None = None) -> float:
+    """Nominal rate (items/s): ``params["capacity"]`` if given, a robot's ``1 / cycle_time``, else by kind."""
+    p = p or FlowParams()
+    if "capacity" in m.params:
+        return float(m.params["capacity"])
+    if m.kind == "robot":
+        return 1.0 / transit_time(m, None, p)
+    return NOMINAL_RATES.get(m.kind, math.inf)
+
+
+def max_flow(
+    layout: LayoutSpec,
+    inflow: Mapping[str, float],
+    capacity: Mapping[str, float] | None = None,
+    *,
+    solver: str = "maxflow",
+    scale: int = 1000,
+    useful_sinks: Sequence[str] | None = None,
+) -> MaxFlowPlan:
+    """Maximum steady throughput (items/s) from the sources (at most ``inflow``) to the useful sinks.
+
+    Machines are nodes with capacity (``capacity`` overrides; a faulted machine gets 0). Useful sinks are,
+    by default, those downstream of a robot (an item must be picked to count), or every sink in a layout
+    without robots. ``solver``: ``maxflow`` (NetworkX preflow-push) or ``mincost`` (the maximum flow with
+    the fewest machines crossed).
+    """
+    capacity = capacity or {}
+    machines = {m.machine_id: m for m in layout.machines}
+    if useful_sinks is None:
+        robots = [m for m in layout.machines if m.kind == "robot"]
+        if robots:
+            down: dict[str, list[str]] = defaultdict(list)
+            for c in layout.connections:
+                down[c.from_machine].append(c.to_machine)
+            seen: set[str] = set()
+            stack = [c.to_machine for c in layout.connections if machines[c.from_machine].kind == "robot"]
+            while stack:
+                mid = stack.pop()
+                if mid not in seen:
+                    seen.add(mid)
+                    stack.extend(down[mid])
+            useful_sinks = [mid for mid in seen if machines[mid].kind == "sink"]
+        else:
+            useful_sinks = [m.machine_id for m in layout.machines if m.kind == "sink"]
+    g = nx.DiGraph()
+
+    def cap_of(mid: str) -> float:
+        return float(capacity.get(mid, machine_capacity(machines[mid])))
+
+    big = 10**12
+    for mid in machines:
+        c = cap_of(mid)
+        g.add_edge(
+            (mid, "in"), (mid, "out"), capacity=big if math.isinf(c) else max(0, round(c * scale)), weight=1
+        )
+    for c in layout.connections:
+        g.add_edge((c.from_machine, "out"), (c.to_machine, "in"), capacity=big, weight=0)
+    for sid, rate in inflow.items():
+        g.add_edge("S", (sid, "in"), capacity=max(0, round(rate * scale)), weight=0)
+    for kid in useful_sinks:
+        g.add_edge((kid, "out"), "T", capacity=big, weight=0)
+    if "S" not in g or "T" not in g:
+        return MaxFlowPlan()
+    if solver == "maxflow":
+        value, flow = nx.maximum_flow(g, "S", "T")
+    elif solver == "mincost":
+        flow = nx.max_flow_min_cost(g, "S", "T")
+        value = sum(flow["S"].values())
+    else:
+        raise ValueError(f"unknown solver {solver!r}: maxflow or mincost")
+    plan = MaxFlowPlan(value=value / scale)
+    for u, outs in flow.items():
+        for v, f in outs.items():
+            if not f or not isinstance(u, tuple) or not isinstance(v, tuple):
+                continue
+            if u[1] == "out" and v[1] == "in":
+                plan.edges[(u[0], v[0])] = f / scale
+            elif u[0] == v[0]:
+                plan.through[u[0]] = f / scale
+    return plan

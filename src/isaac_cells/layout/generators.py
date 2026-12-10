@@ -6,6 +6,7 @@ to cell samplers in a fixed order, so the same arguments and seed give the same 
 
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -184,3 +185,45 @@ def _replay(first: CellTemplate, cell: CellArg) -> CellArg:
         return pending.pop() if pending else cell(rng)
 
     return draw
+
+
+def insert_buffers(
+    layout: LayoutSpec,
+    where: str | Sequence[tuple[str, str]] = "between_cells",
+    n_zones: int = 6,
+    *,
+    min_zone_length: float = 0.5,
+) -> LayoutSpec:
+    """A copy of ``layout`` with buffers of ``n_zones`` zones on the chosen edges.
+
+    The straight belt that feeds each chosen edge becomes a buffer over its own length, so the geometry and
+    connections stay valid. ``where``: ``"between_cells"`` (the belt by which each cell's items enter it) or
+    a list of ``(from_machine, to_machine)`` edges, whose ``from_machine`` must be a straight belt. Zones
+    shorter than ``min_zone_length`` raise ``ValueError``.
+    """
+    out = copy.deepcopy(layout)
+    by_id = {m.machine_id: m for m in out.machines}
+    if where == "between_cells":
+        targets = []
+        for c in out.connections:
+            a, b = by_id[c.from_machine], by_id[c.to_machine]
+            if c.by_ports and b.cell is not None and a.cell != b.cell and b.kind == "conveyor":
+                targets.append(b.machine_id)  # the cell's own entry belt
+    else:
+        targets = [u for u, _ in where]  # type: ignore[misc]
+    for mid in dict.fromkeys(targets):
+        m = by_id[mid]
+        if m.kind != "conveyor" or m.centreline() is None:
+            raise ValueError(f"{mid} is not a straight conveyor, so it cannot become a buffer")
+        length = float(m.params["length"])
+        if length / n_zones < min_zone_length:
+            raise ValueError(
+                f"{mid}: {n_zones} zones of {length / n_zones:.2f} m are shorter than {min_zone_length}"
+            )
+        m.kind, m.asset = "buffer", "conveyor/accumulation"
+        m.params.update(n_zones=n_zones, zone_length=round(length / n_zones, 6), release="fifo")
+    out.metadata = {
+        **out.metadata,
+        "buffers": {"where": where if isinstance(where, str) else list(where), "n_zones": n_zones},
+    }
+    return out

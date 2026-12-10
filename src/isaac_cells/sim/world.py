@@ -17,6 +17,7 @@ from .config import SimConfig
 from .items.pool import ItemPool, ItemRecord
 from .items.sink import Sink
 from .items.source import Source
+from .machines.buffers import Buffer
 from .machines.conveyors import Belt
 from .machines.diverters import Diverter
 from .machines.robots import Robot
@@ -30,6 +31,7 @@ class World:
     layout: LayoutSpec
     cfg: SimConfig
     belts: dict[str, Belt] = field(default_factory=dict)
+    buffers: dict[str, Buffer] = field(default_factory=dict)
     diverters: dict[str, Diverter] = field(default_factory=dict)
     robots: dict[str, Robot] = field(default_factory=dict)
     sources: dict[str, Source] = field(default_factory=dict)
@@ -66,6 +68,8 @@ class World:
         """Run every belt at its nominal (spec) speed."""
         for belt in self.belts.values():
             belt.drive.set_speed(belt.nominal_speed)
+        for buf in self.buffers.values():
+            buf.set_speeds([float(buf.spec.params.get("speed", 0.0))] * buf.n_zones)
 
     @property
     def layout_root(self) -> str:
@@ -108,10 +112,12 @@ class World:
                 robot.gripper.update(now, self.pool)
         if self.pool is None or positions is None:
             return
-        if self.sensors:
+        if self.sensors or self.buffers:
             poses = self.item_poses(active)
             for sensor in self.sensors.values():
                 sensor.update(now, poses)
+            for buf in self.buffers.values():
+                buf.update(now, poses)
         for sink in self.sinks.values():
             removed = set(sink.update(now, self.pool, positions, active))
             active = [s for s in active if s not in removed]

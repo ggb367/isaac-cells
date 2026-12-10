@@ -21,10 +21,14 @@ class Arrival:
 
 @dataclass
 class Sink:
-    """Counts an item once its centre passes the entry plane within the sink's width (plus a margin)."""
+    """Counts an item once its centre passes the entry plane within the sink's width (plus a margin).
+
+    Only items within ``depth`` past the plane count: the half-plane behind a sink may cross other belts.
+    """
 
     spec: MachineSpec
     margin: float = 0.3
+    depth: float = 0.6
     arrivals: list[Arrival] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -43,7 +47,7 @@ class Sink:
         for slot in active:
             x, y = positions[slot, 0], positions[slot, 1]
             lx, ly = p.point(float(x), float(y))
-            if lx >= 0.0 and abs(ly) <= self._half_width:
+            if 0.0 <= lx <= self.depth and abs(ly) <= self._half_width:
                 record = pool.despawn(slot)
                 if record is not None:
                     self.arrivals.append(Arrival(record, now))
