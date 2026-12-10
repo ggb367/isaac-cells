@@ -93,6 +93,7 @@ class ScriptedPickPlace:
     tool_radius: float = 0.08
     rise_timeout: float = 3.0
     place_press: float = 0.012
+    predict_s: float = 1.0
     settle: float = 0.15
     speed: float = 1.2
     tolerance: float = 0.02
@@ -164,6 +165,7 @@ class ScriptedPickPlace:
 
     def _enter(self, arm: _Arm, phase: str, now: float) -> None:
         arm.phase, arm.since = phase, now
+        arm.rise_since = None  # climbing time is capped per phase, so an out-of-reach height cannot loop
 
     def _step(self, rid: str, o: Observation, now: float, dt: float) -> Action:
         arm = self.arms.setdefault(rid, _Arm())
@@ -241,21 +243,24 @@ class ScriptedPickPlace:
                 arm.lift_z = max(min(arm.lift_z, float(tool[2])), float(arm.place[2]) + self.hover)
                 self._enter(arm, MOVE, now)
         elif arm.phase == MOVE:
+            # carry at lift_z where the arm can; insist only on real clearance (items, the place belt), or an
+            # arm that cannot hold lift_z far out climbs back in and goes out again: it shakes
+            assert arm.place is not None
             others = {k: x for k, x in items.items() if k != arm.item}
             path = self._transfer_path(arm, tool)[:-1]  # (pull-in point,) wait point
-            req = self._held_req(arm, tool, path, others)
-            self._go_clear(arm, tool, path, max(req, arm.lift_z), dt, now)
-            goal = path[-1]
-            if np.linalg.norm((goal - tool)[:2]) <= self.tolerance * 2 and self._clear(arm, items, tool):
-                arm.lift_z = max(arm.lift_z, float(tool[2]))
+            floor = float(arm.place[2]) + self.hover
+            req = max(self._held_req(arm, tool, path, others), floor)
+            self._go_clear(arm, tool, path, req, dt, now)
+            if np.linalg.norm((path[-1] - tool)[:2]) <= self.tolerance * 2 and self._clear(arm, items, tool):
                 self._enter(arm, OVER, now)
         elif arm.phase == OVER:
             assert arm.place is not None
             others = {k: x for k, x in items.items() if k != arm.item}
-            goal = np.array([arm.place[0], arm.place[1], arm.lift_z])
-            req = self._held_req(arm, tool, [goal], others)
-            self._go_clear(arm, tool, [goal], max(req, arm.lift_z), dt, now)
-            if np.linalg.norm((goal - tool)[:2]) <= self.tolerance * 2 and tool[2] >= goal[2] - 0.05:
+            floor = float(arm.place[2]) + self.hover
+            goal = np.array([arm.place[0], arm.place[1], floor])
+            req = max(self._held_req(arm, tool, [goal], others), floor)
+            self._go_clear(arm, tool, [goal], req, dt, now)
+            if np.linalg.norm((goal - tool)[:2]) <= self.tolerance * 2 and tool[2] >= req - 0.05:
                 arm.low_z, arm.low_since = float(tool[2]), now
                 self._enter(arm, LOWER, now)
         elif arm.phase == LOWER:  # set the item down on the belt (press into it), let go once it rests
@@ -331,17 +336,32 @@ class ScriptedPickPlace:
         return np.array(pts)
 
     def _req(
-        self, pts: np.ndarray, radius: float, hang: float, items: Mapping[int, Mapping[str, Any]]
+        self,
+        pts: np.ndarray,
+        radius: float,
+        hang: float,
+        items: Mapping[int, Mapping[str, Any]],
+        vel: Mapping[int, np.ndarray] | None = None,
     ) -> float:
-        """Lowest tool height keeping a body (``radius``, hanging ``hang`` below the tool) clear of items."""
+        """Lowest tool height keeping a body (``radius``, hanging ``hang`` below the tool) clear of items.
+
+        An item counts if the path, or the item itself moving on at its velocity ``vel`` for
+        ``predict_s``, comes closer to the body than it is now.
+        """
         if not items:
             return 0.0
-        pos = np.array([it["position"] for it in items.values()], float)
-        size = np.array([it["size"] for it in items.values()], float)
+        ids = list(items)
+        pos = np.array([items[k]["position"] for k in ids], float)
+        size = np.array([items[k]["size"] for k in ids], float)
+        v = np.array([(vel or {}).get(k, np.zeros(3)) for k in ids], float)
         reach = radius + np.hypot(size[:, 0], size[:, 1]) / 2 + self.margin
-        d = np.hypot(pts[:, None, 0] - pos[None, :, 0], pts[:, None, 1] - pos[None, :, 1])
-        ahead = d[1:].min(axis=0) if len(pts) > 1 else d[0]
-        near = (ahead < reach) & (ahead < d[0] - 0.01)  # only items the path comes closer to
+        steps = np.linspace(0.0, self.predict_s, 5)
+        fut = pos[None, :, :2] + steps[:, None, None] * v[None, :, :2]  # (time, item, xy)
+        d = np.hypot(pts[None, :, None, 0] - fut[:, None, :, 0], pts[None, :, None, 1] - fut[:, None, :, 1])
+        now = d[0, 0]  # tool to each item, now
+        d[0, 0] = np.inf
+        ahead = d.min(axis=(0, 1))
+        near = (ahead < reach) & (ahead < now - 0.01)  # only items the path (or their motion) comes closer to
         if not near.any():
             return 0.0
         return float(np.max(pos[near, 2] + size[near].max(axis=1) / 2)) + hang + self.margin
@@ -351,12 +371,12 @@ class ScriptedPickPlace:
     ) -> float:
         size = arm.held_size if arm.held_size is not None else np.zeros(3)
         radius = float(np.hypot(size[0], size[1])) / 2 + 0.05  # held off-centre by up to a few cm
-        return self._req(self._samples(arm, tool, waypoints), radius, float(np.max(size)), items)
+        return self._req(self._samples(arm, tool, waypoints), radius, float(np.max(size)), items, arm.vel)
 
     def _tool_req(
         self, arm: _Arm, tool: np.ndarray, waypoints: list[np.ndarray], items: Mapping[int, Mapping[str, Any]]
     ) -> float:
-        return self._req(self._samples(arm, tool, waypoints), self.tool_radius, 0.0, items)
+        return self._req(self._samples(arm, tool, waypoints), self.tool_radius, 0.0, items, arm.vel)
 
     def _go_clear(
         self,
@@ -369,8 +389,8 @@ class ScriptedPickPlace:
     ) -> None:
         """Follow ``waypoints`` no lower than ``req``; below it, climb first (see ``_rise_point``).
 
-        After ``rise_timeout`` without reaching ``req`` (out of reach), it goes on anyway (counted in
-        ``unsafe``).
+        Climbing is capped at ``rise_timeout`` per phase; past it (``req`` out of reach) the arm goes on
+        anyway, counted in ``unsafe``.
         """
         assert arm.target is not None
         if tool[2] < req - 0.03 and float(np.linalg.norm((waypoints[0] - tool)[:2])) > self.tolerance * 2:
@@ -382,8 +402,6 @@ class ScriptedPickPlace:
             if arm.rise_since > -np.inf:  # count each give-up once
                 arm.unsafe += 1
                 arm.rise_since = -np.inf
-        else:
-            arm.rise_since = None
         goal = waypoints[0].copy()
         goal[2] = max(float(goal[2]), req)
         self._go(arm, goal, dt)
