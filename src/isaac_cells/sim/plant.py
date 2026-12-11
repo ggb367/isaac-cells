@@ -407,3 +407,28 @@ def _limits(values: Any, n: int) -> np.ndarray | None:
         return None
     return np.array([np.nan if v is None else float(v) for v in values], float)
 
+
+def runtime_factory(
+    layout: LayoutSpec,
+    *,
+    setup: Callable[[Any], None] | None = None,
+    **build_kwargs: Any,
+) -> Callable[[int | None], Any]:
+    """``seed -> Runtime`` on a freshly built world each call (for ``envs``).
+
+    Belts are started, then ``setup(rt)`` attaches any background controllers or supervisors.
+    ``build_kwargs`` go to ``sim.builder.build``.
+    """
+    from isaac_cells.control.runtime import Runtime
+
+    from .builder import build
+
+    def make(seed: int | None) -> Runtime:
+        world = build(layout, seed=seed or 0, **build_kwargs)
+        world.start_belts()
+        rt = Runtime(SimPlant(world))
+        if setup is not None:
+            setup(rt)
+        return rt
+
+    return make
