@@ -57,7 +57,7 @@ def run_singulation(seconds: float, seed: int, replay=None, out: str | None = No
         r = Replay(replay, period=plant.tick)
         runtime.attach(r, r.machines())
     metrics = Metrics(layout, period=0.5)
-    runtime.run(seconds, on_tick=lambda rt: metrics.update(plant.state()), recorder=recorder)
+    runtime.run(seconds, on_tick=lambda rt: metrics.sample(plant), recorder=recorder)
     counts = {k: s.count for k, s in world.sinks.items()}
     summary = {"sinks": counts, "spawned": world.sources["source"].spawned, "lost": len(world.lost)}
     final = {i: it.position for i, it in plant.state().items.items()}

@@ -72,6 +72,11 @@ class Metrics:
         st = state.machines.get(machine_id, {})
         return bool(st.get("locked")) or ("speed" in st and abs(float(st["speed"])) < 1e-6)
 
+    def sample(self, plant: Any) -> None:
+        """Call every tick: reads ``plant.state()`` only when a sample is due (state is not free)."""
+        if plant.time + 1e-9 >= self._next:
+            self.update(plant.state())
+
     def update(self, state: PlantState) -> None:
         """Feed one state; samples are taken every ``period`` after ``warmup``."""
         if state.time + 1e-9 < self._next:

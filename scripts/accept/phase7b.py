@@ -125,7 +125,7 @@ def buffer(stop_s: float) -> dict:
     t_stop = 10.0
     rt.add_faults(FaultInjector([At(Fault("belt_stop", "out", repair_time=stop_s), t_stop)]))
     metrics = Metrics(layout, period=0.25)
-    rt.run(t_stop + stop_s - 0.5, on_tick=lambda r: metrics.update(plant.state()))
+    rt.run(t_stop + stop_s - 0.5, on_tick=lambda r: metrics.sample(plant))
     state = plant.state()
     on_buf = sorted((it for it in state.items.values() if it.machine == "buf"), key=lambda it: it.position[0])
     gaps = [
@@ -134,7 +134,7 @@ def buffer(stop_s: float) -> dict:
     ]
     feed_waiting = any(it.machine == "feed" for it in state.items.values())
     feed_speed = world.belts["feed"].drive.speed
-    rt.run(60.0, on_tick=lambda r: metrics.update(plant.state()))
+    rt.run(60.0, on_tick=lambda r: metrics.sample(plant))
     order = [a.record.item_id for a in world.sinks["sink"].arrivals]
     blocked = metrics.summary()["machines"].get("feed", {}).get("blocked", 0.0)
     return {
@@ -317,7 +317,7 @@ def preset(n_branches: int, seconds: float, ablate_s: float) -> dict:
         rt.add_faults(conv.random_faults(share=0.1, mean_repair=30.0, seed=7, kinds=("robot", "conveyor")))
         metrics = Metrics(conv.layout, period=1.0)
         t0 = time.perf_counter()
-        rt.run(seconds, on_tick=lambda r: metrics.update(plant.state()))
+        rt.run(seconds, on_tick=lambda r: metrics.sample(plant))
         kinds = [e.kind for e in rt.ctx.events.history]
         s = metrics.summary()
         return {

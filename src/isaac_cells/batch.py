@@ -171,7 +171,7 @@ def run_worker(spec_path: str) -> None:
         SETUPS[job.controller](rt, world)
         metrics = Metrics(layout, period=1.0)
         rec = EpisodeRecorder(ep / "episode.zarr", meta={**asdict(job), **prov})
-        rt.run(job.seconds, on_tick=lambda r, m=metrics, p=plant: m.update(p.state()), recorder=rec)
+        rt.run(job.seconds, on_tick=lambda r, m=metrics, p=plant: m.sample(p), recorder=rec)
         result = {
             "sinks": {k: s.count for k, s in world.sinks.items()},
             "spawned": sum(s.spawned for s in world.sources.values()),
