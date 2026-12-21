@@ -1,6 +1,7 @@
 """Plant metrics from privileged state. Pure Python; reads ``PlantState`` only, so it runs on fakes too.
 
-Throughput per sink, items in transit, dwell time, and per-machine working, blocked and starved time.
+Throughput per sink (delivered and overflow apart), items in transit, dwell time, and per-machine
+working, blocked and starved time.
 
 Per machine, each sample counts toward one status (``STATUS`` rules by kind, in a registry):
 - ``working``: it carries or holds an item and can pass it on;
@@ -134,7 +135,10 @@ class Metrics:
         return 0.0 if self._start is None else self._last - self._start
 
     def summary(self) -> dict[str, Any]:
-        """Throughput per sink (items/min), items in transit, dwell, and status fractions per machine."""
+        """Throughput per sink (items/min), delivered and overflow totals, transit, dwell and status.
+
+        Delivered counts every sink except overflow sinks (``params["overflow"]``).
+        """
         minutes = max(self.elapsed, 1e-9) / 60.0
         machines = {}
         for m in self.layout.machines:
@@ -147,10 +151,13 @@ class Metrics:
                 row = {"blocked_s": round(self._source_blocked[m.machine_id], 2)}
             machines[m.machine_id] = row
         dwell = {k: round(float(np.mean(v)), 2) for k, v in self.dwell.items() if v}
+        overflow = {m.machine_id for m in self.layout.machines if m.params.get("overflow")}
+        delivered = sum(v for k, v in self.counts.items() if k not in overflow)
         return {
             "elapsed_s": round(self.elapsed, 2),
             "throughput_per_min": {k: round(v / minutes, 3) for k, v in self.counts.items()},
-            "total_per_min": round(sum(self.counts.values()) / minutes, 3),
+            "delivered_per_min": round(delivered / minutes, 3),
+            "overflow_per_min": round((sum(self.counts.values()) - delivered) / minutes, 3),
             "in_transit_mean": round(float(np.mean(self.in_transit)), 2) if self.in_transit else 0.0,
             "in_transit_final": self.in_transit[-1] if self.in_transit else 0,
             "dwell_mean_s": dwell,

@@ -86,7 +86,7 @@ def replay(seconds: float, out: str | None) -> dict:
         "actions": len(episode.actions),
         "same_items_in_flight": sorted(a) == sorted(b),
         "max_item_drift_m": round(drift, 6),
-        "throughput_per_min": m["total_per_min"],
+        "throughput_per_min": m["delivered_per_min"],
         "in_transit_mean": m["in_transit_mean"],
         "robot_status": {k: v for k, v in m["machines"].items() if "robot" in k},
         "pass": first["sinks"] == second["sinks"]

@@ -150,7 +150,11 @@ def source(machine_id: str, width: float, *, depth: float = 0.2, **params: Any) 
 
 
 def sink(machine_id: str, width: float, *, depth: float = 0.2, **params: Any) -> MachineSpec:
-    """Where items leave the layout and are counted; one entry."""
+    """Where items leave the layout and are counted; one entry.
+
+    ``overflow=True`` marks a sink for items that were not processed (they pass every cell unpicked); its
+    count is reported apart from delivered throughput.
+    """
     return MachineSpec(
         machine_id,
         "sink",

@@ -10,6 +10,7 @@ import json
 import math
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -323,12 +324,15 @@ def preset(n_branches: int, seconds: float, ablate_s: float) -> dict:
         return {
             "sim_s": seconds,
             "rtf": round(seconds / (time.perf_counter() - t0), 2),
-            "per_min": s["total_per_min"],
+            "per_min": s["delivered_per_min"],
+            "overflow_per_min": s["overflow_per_min"],
             "faults": kinds.count("fault"),
             "repairs": kinds.count("repair"),
             "switchovers": kinds.count("switchover"),
             "lost": len(world.lost),
             "spawned": world.sources["source"].spawned,
+            "balance": world.balance().as_dict(),
+            "lost_near": dict(Counter(loss.near for loss in world.lost)),
         }
 
     full = run(seconds)
@@ -348,7 +352,8 @@ def preset(n_branches: int, seconds: float, ablate_s: float) -> dict:
         "pass": full["faults"] > 0
         and full["repairs"] > 0
         and full["per_min"] > 0
-        and all(a["spawned"] > 0 for a in ablations.values()),
+        and all(a["spawned"] > 0 for a in ablations.values())
+        and all(r["balance"]["ok"] for r in (full, *ablations.values())),
     }
 
 

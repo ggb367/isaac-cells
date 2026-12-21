@@ -70,3 +70,15 @@ def test_record_reload_replay_same_actions(tmp_path):
     b = [(round(t, 6), m, jsonable(x)) for t, m, x in replayed.applied]
     assert len(a) > 0 and a == b
     assert np.allclose(ep.sample("time"), [0.05])  # one sample a second, after the first tick
+
+
+def test_delivered_and_overflow_reported_apart():
+    layout = line(1)
+    out, over = "c0_sink", "overflow"
+    m = Metrics(layout, period=1.0)
+    for t in range(11):
+        sinks = {out: {"count": t, "arrivals": []}, over: {"count": 2 * t, "arrivals": []}}
+        m.update(PlantState(float(t), {}, sinks))
+    s = m.summary()
+    assert s["delivered_per_min"] == pytest.approx(60.0)
+    assert s["overflow_per_min"] == pytest.approx(120.0)

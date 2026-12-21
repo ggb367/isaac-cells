@@ -59,7 +59,7 @@ def _chain(
             return
         upstream = (ids[template.exit[0]], template.exit[1])
     last = b[upstream[0]]
-    b.attach(mk.sink(overflow_id, float(last.params["width"])), mk.ENTRY, *upstream)
+    b.attach(mk.sink(overflow_id, float(last.params["width"]), overflow=True), mk.ENTRY, *upstream)
 
 
 def _metadata(generator: str, seed: int, args: dict[str, Any], cells: dict[str, Any]) -> dict[str, Any]:
@@ -134,7 +134,7 @@ def branched(
         branches.append([c for c in cells if c not in before])
         next_cell += n
         upstream = (div.machine_id, "straight")
-    b.attach(mk.sink("trunk_overflow", width), mk.ENTRY, *upstream)
+    b.attach(mk.sink("trunk_overflow", width, overflow=True), mk.ENTRY, *upstream)
     args = {
         "n_branches": n_branches,
         "cells_per_branch": per_branch,
