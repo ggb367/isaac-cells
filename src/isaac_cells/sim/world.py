@@ -9,6 +9,7 @@ import numpy as np
 from isaacsim.core.simulation_manager import SimulationManager
 from pxr import Usd
 
+from isaac_cells.items.accounting import Balance, Loss, balance
 from isaac_cells.layout.spec import LayoutSpec
 from isaac_cells.sensors import ItemPoses, Sensor
 
@@ -41,7 +42,8 @@ class World:
     unbuilt: list[str] = field(default_factory=list)
     source_settings: dict[str, dict] = field(default_factory=dict)
     source_mixes: dict[str, Any] = field(default_factory=dict)
-    lost: list[ItemRecord] = field(default_factory=list)
+    lost: list[Loss] = field(default_factory=list)
+    fault_drops: dict[int, tuple[str, float]] = field(default_factory=dict)  # slot -> (robot, time) dropped
     seed: int = 0
     root: str = "/World"
     origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
@@ -118,17 +120,45 @@ class World:
                 sensor.update(now, poses)
             for buf in self.buffers.values():
                 buf.update(now, poses)
+        grippers = [r.gripper for r in self.robots.values() if r.gripper is not None]
+        held = frozenset(g.holding for g in grippers if g.holding is not None)
         for sink in self.sinks.values():
-            removed = set(sink.update(now, self.pool, positions, active))
+            removed = set(sink.update(now, self.pool, positions, active, held))
             active = [s for s in active if s not in removed]
+            for slot in removed:
+                self.fault_drops.pop(slot, None)
         for slot in [s for s in active if positions[s, 2] < self.cfg.lost_below_z]:
             record = self.pool.despawn(slot)
             if record is not None:
-                self.lost.append(record)
+                self.lost.append(self._loss(record, slot, now, positions[slot]))
             active.remove(slot)
         for source in self.sources.values():
             source.update(now, dt, positions, active)
             active = self.pool.active()
+
+    def record_fault_drop(self, slot: int, robot_id: str) -> None:
+        """Note that a robot fault released the item in ``slot``; a fall soon after has that cause."""
+        self.fault_drops[slot] = (robot_id, self.time)
+
+    def _loss(self, record: ItemRecord, slot: int, now: float, position: np.ndarray) -> Loss:
+        dropped = self.fault_drops.pop(slot, None)
+        if dropped is not None and now - dropped[1] > self.cfg.fault_drop_window:
+            dropped = None  # it landed somewhere after the drop and fell later, for another reason
+        x, y, z = (float(v) for v in position)
+        return Loss(
+            record.item_id,
+            now,
+            (x, y, z),
+            "fault_drop" if dropped else "fell",
+            near=self.layout.nearest_machine(x, y),
+            by=dropped[0] if dropped else None,
+        )
+
+    def balance(self) -> Balance:
+        """Spawned items against items in transit, delivered (per sink) and lost (per cause)."""
+        spawned = sum(src.spawned for src in self.sources.values())
+        in_transit = len(self.pool.active()) if self.pool is not None else 0
+        return balance(spawned, in_transit, {k: s.count for k, s in self.sinks.items()}, self.lost)
 
 
 def step_worlds(worlds: list[World], n: int = 1) -> None:

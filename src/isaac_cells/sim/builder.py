@@ -57,7 +57,7 @@ def _robot(world: World, spec: MachineSpec, path: str) -> None:
 
 @BUILDERS.register("sink")
 def _sink(world: World, spec: MachineSpec, path: str) -> None:
-    world.sinks[spec.machine_id] = Sink(spec)
+    world.sinks[spec.machine_id] = Sink(spec, top_z=float(spec.params.get("top_z", world.cfg.belt_top_z)))
 
 
 @BUILDERS.register("sensor")

@@ -399,6 +399,8 @@ def _fault_robot(plant: SimPlant, spec: MachineSpec, effects: dict[str, Any]) ->
         nominal = plant._commanded.setdefault(f"{spec.machine_id}/suction", float(g.success_probability))
         g.success_probability = nominal * float(effects.get("suction_success", 1.0))  # type: ignore[attr-defined]
         if effects.get("drop"):
+            if g.holding is not None:
+                plant.world.record_fault_drop(g.holding, spec.machine_id)
             g.command(False)
 
 

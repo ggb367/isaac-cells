@@ -33,6 +33,7 @@ class SimConfig:
     item_update_every: int = 2
     spawn_gap: float = 0.05
     lost_below_z: float = 0.3
+    fault_drop_window: float = 5.0  # s: a fall this soon after a fault drop is caused by it
     asset_root: str | None = None
     robot_cache_dir: str = "~/.cache/isaac_cells/robots"
     ik_backend: str = "jacobian"

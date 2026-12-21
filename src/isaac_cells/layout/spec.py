@@ -109,6 +109,24 @@ class LayoutSpec:
         xs, ys = [p[0] for p in pts], [p[1] for p in pts]
         return (min(xs), min(ys)), (max(xs), max(ys))
 
+    def nearest_machine(self, x: float, y: float, max_distance: float = 1.0) -> str | None:
+        """The non-robot machine whose footprint is nearest ``(x, y)``, within ``max_distance`` (m).
+
+        For reporting where an item left the layout.
+        """
+        best, best_d = None, max_distance
+        for m in self.machines:
+            if m.footprint is None or m.kind == "robot":
+                continue
+            f = m.footprint
+            lx, ly = m.pose.inverse().point(x, y)
+            dx = max(abs(lx - f.center_x) - f.length / 2, 0.0)
+            dy = max(abs(ly - f.center_y) - f.width / 2, 0.0)
+            d = (dx * dx + dy * dy) ** 0.5
+            if d <= best_d:
+                best, best_d = m.machine_id, d
+        return best
+
     def select(self, kind: str | None = None, cell: str | None = None) -> list[str]:
         """Machine ids filtered by kind and cell, in layout order."""
         return [
