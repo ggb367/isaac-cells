@@ -26,6 +26,11 @@ class SimConfig:
     belt_thickness: float = 0.1
     belt_friction: tuple[float, float] = (0.8, 0.7)
     curve_segments_per_rad: float = 12.0
+    interlocks: bool = True  # back-pressure: carriers stop at a stopped machine (control.interlock)
+    rails: bool = True  # side guide rails on belts, buffers and diverters (layout.rails)
+    rail_height: float = 0.15  # above the belt top
+    rail_thickness: float = 0.03
+    rail_friction: tuple[float, float] = (0.2, 0.15)
     item_pool_size: int = 40
     item_park_origin: tuple[float, float] = (-500.0, -500.0)
     item_park_spacing: float = 1.5

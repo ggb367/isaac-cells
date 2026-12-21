@@ -13,6 +13,8 @@ from isaacsim.core.simulation_manager import SimulationManager
 from pxr import Usd, UsdGeom
 
 from isaac_cells.items.sampler import ItemSampler
+from isaac_cells.layout.geometry import Pose
+from isaac_cells.layout.rails import layout_rails
 from isaac_cells.layout.spec import LayoutSpec, MachineSpec
 from isaac_cells.registry import Registry
 from isaac_cells.sensors import make_sensor
@@ -25,7 +27,7 @@ from .machines.buffers import build_buffer
 from .machines.conveyors import build_belt
 from .machines.diverters import build_diverter
 from .machines.robots import build_robot
-from .stage import WORLD, env_root, new_stage, play
+from .stage import WORLD, box_collider, env_root, new_stage, physics_material, play
 from .world import World
 
 MachineBuilder = Callable[[World, MachineSpec, str], None]
@@ -93,6 +95,8 @@ def author(
             BUILDERS[spec.kind](world, spec, world.machine_path(spec.machine_id))
         else:
             world.unbuilt.append(spec.machine_id)
+    if cfg.rails:
+        _rails(world)
     source_specs = [m for m in layout.machines if m.kind == "source"]
     settings = {m.machine_id: {**m.params, **(sources or {}).get(m.machine_id, {})} for m in source_specs}
     world.source_settings = settings
@@ -101,6 +105,22 @@ def author(
     variants = sorted({v for mix in mixes.values() for v in (mix or ItemSampler().variants)})
     world.pool = ItemPool(stage, variants, cfg, root=root, origin=origin) if source_specs else None
     return world
+
+
+def _rails(world: World) -> None:
+    """Static side rails (``layout.rails``) at ``<root>/Rails/<machine_id>/rail_<k>``."""
+    cfg, stage = world.cfg, world.stage
+    material = physics_material(stage, "rail", cfg.rail_friction)
+    below = 0.02  # reach a little below the belt top, so no gap opens under the rail
+    UsdGeom.Xform.Define(stage, f"{world.root}/Rails")
+    for mid, rails in layout_rails(world.layout, cfg.rail_thickness, cfg.curve_segments_per_rad).items():
+        top = float(world.layout.machine(mid).params.get("top_z", cfg.belt_top_z))
+        height = cfg.rail_height + below
+        UsdGeom.Xform.Define(stage, f"{world.root}/Rails/{mid}")
+        for k, r in enumerate(rails):
+            pose = Pose(r.pose.x, r.pose.y, top - below + height / 2, r.pose.yaw)
+            path = f"{world.root}/Rails/{mid}/rail_{k:02d}"
+            box_collider(stage, path, (r.length, cfg.rail_thickness, height), pose, material)
 
 
 def start(world: World) -> World:

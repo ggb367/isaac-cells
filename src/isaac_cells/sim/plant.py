@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 
 from isaac_cells.control.interface import Action, ItemState, Observation, PlantState
+from isaac_cells.control.interlock import exit_occupied
 from isaac_cells.layout.spec import LayoutSpec, MachineSpec
 from isaac_cells.registry import Registry
 from isaac_cells.spatial import Transform
@@ -45,6 +46,8 @@ class SimPlant:
         self.effects: dict[str, dict[str, Any]] = {}
         self._commanded: dict[str, Any] = {}  # belt, buffer and diverter speeds before fault scaling
         self._lock_at: dict[str, dict[int, float]] = {}  # joint angles held by joint locks
+        self.interlocks = world.cfg.interlocks
+        self.interlocked: set[str] = set()  # carriers stopped by back-pressure (see control.interlock)
 
     @property
     def time(self) -> float:
@@ -57,8 +60,53 @@ class SimPlant:
         return self.world.cfg.physics_dt * self.world.cfg.item_update_every
 
     def advance(self, seconds: float) -> None:
-        """Simulate ``seconds``."""
+        """Update the back-pressure interlocks, then simulate ``seconds``."""
+        if self.interlocks:
+            self.update_interlocks()
         self.world.run(seconds)
+
+    def update_interlocks(self) -> None:
+        """Stop each belt or diverter with an item at its exit while the machine after it is stopped.
+
+        It restarts once the item leaves or the next machine runs.
+        """
+        w = self.world
+        if w.pool is None:
+            return
+        held = self.holder()
+        slots = [s for s in w.pool.active() if s not in held]
+        xyz = w.pool.positions()[slots] if slots else np.zeros((0, 3))
+        zone = w.pool.max_half_length + 0.05
+        for mid in [*w.belts, *w.diverters]:
+            exit_ = self._exit_of(mid)
+            if exit_ is None:
+                continue
+            spec = self.layout.machine(mid)
+            port, nxt = exit_
+            top = float(spec.params.get("top_z", w.cfg.belt_top_z))
+            half = float(spec.params["width"]) / 2
+            stop = not running(self, nxt) and exit_occupied(
+                spec.port_pose(port), half, zone, xyz, max_z=top + 2 * w.pool.max_half_length
+            )
+            if stop != (mid in self.interlocked):
+                if mid in w.belts:
+                    self._commanded.setdefault(mid, w.belts[mid].drive.speed)
+                else:
+                    self._commanded.setdefault(mid, w.diverters[mid].speed)
+                (self.interlocked.add if stop else self.interlocked.discard)(mid)
+                (_drive_belt if mid in w.belts else _drive_diverter)(self, mid)
+
+    def _exit_of(self, mid: str) -> tuple[str, str] | None:
+        """The exit port items leave by and the machine after it (a diverter's routed exit)."""
+        exits = self._exits.get(mid, [])
+        if mid in self.world.diverters:
+            route = self.world.diverters[mid].route
+            exits = [c for c in exits if c.exit_port == route]
+        if not exits:
+            return None
+        c = exits[0]
+        assert c.exit_port is not None
+        return c.exit_port, c.to_machine
 
     def observe(self, machine_id: str) -> Observation:
         """Local observation by machine kind."""
@@ -234,7 +282,8 @@ def _apply_robot(plant: SimPlant, spec: MachineSpec, action: Action) -> None:
 
 @OBSERVERS.register("conveyor")
 def _observe_belt(plant: SimPlant, spec: MachineSpec) -> Observation:
-    return {"speed": plant.world.belts[spec.machine_id].drive.speed}
+    mid = spec.machine_id
+    return {"speed": plant.world.belts[mid].drive.speed, "interlocked": mid in plant.interlocked}
 
 
 @APPLIERS.register("conveyor")
@@ -251,7 +300,8 @@ def _drive_belt(plant: SimPlant, mid: str) -> None:
     """Run a belt at its commanded speed times its fault scale (stopped when locked out)."""
     belt = plant.world.belts[mid]
     e = plant.effects.get(mid, {})
-    speed = 0.0 if e.get("locked") else plant._commanded[mid] * float(e.get("speed_scale", 1.0))
+    stopped = e.get("locked") or mid in plant.interlocked
+    speed = 0.0 if stopped else plant._commanded[mid] * float(e.get("speed_scale", 1.0))
     restart = belt.drive.speed == 0.0 and speed != 0.0
     belt.drive.set_speed(speed)
     if restart:
@@ -340,6 +390,7 @@ def _observe_diverter(plant: SimPlant, spec: MachineSpec) -> Observation:
         "speed": d.speed,
         "occupied": occupied,
         "exits_open": exits,
+        "interlocked": spec.machine_id in plant.interlocked,
     }
 
 
@@ -357,7 +408,8 @@ def _apply_diverter(plant: SimPlant, spec: MachineSpec, action: Action) -> None:
 def _drive_diverter(plant: SimPlant, mid: str) -> None:
     d = plant.world.diverters[mid]
     e = plant.effects.get(mid, {})
-    speed = 0.0 if e.get("locked") else plant._commanded[mid] * float(e.get("speed_scale", 1.0))
+    stopped = e.get("locked") or mid in plant.interlocked
+    speed = 0.0 if stopped else plant._commanded[mid] * float(e.get("speed_scale", 1.0))
     restart = d.speed == 0.0 and speed != 0.0
     d.set_speed(speed)
     if restart:
