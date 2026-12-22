@@ -12,16 +12,27 @@ def _feed(log, robot, seq):
 
 def test_placed_grip_failed_and_dropped_cycles():
     log = PickCycleLog()
-    _feed(log, "r", [
-        (0.0, "idle", None, 0, 0, 0),
-        (1.0, "approach", 7, 0, 0, 0), (2.0, "descend", 7, 0, 0, 0), (2.5, "lift", 7, 1, 0, 0),
-        (3.5, "move", 7, 1, 0, 0), (5.0, "release", 7, 1, 1, 0),
-        (5.2, "idle", None, 1, 1, 0),  # placed
-        (6.0, "approach", 8, 1, 1, 0), (7.0, "descend", 8, 1, 1, 0),
-        (9.0, "idle", None, 1, 1, 1),  # grip failed
-        (10.0, "approach", 9, 1, 1, 1), (10.5, "lift", 9, 2, 1, 1), (11.0, "idle", None, 2, 1, 2),  # dropped
-        (12.0, "approach", 3, 2, 1, 2),
-    ])
+    _feed(
+        log,
+        "r",
+        [
+            (0.0, "idle", None, 0, 0, 0),
+            (1.0, "approach", 7, 0, 0, 0),
+            (2.0, "descend", 7, 0, 0, 0),
+            (2.5, "lift", 7, 1, 0, 0),
+            (3.5, "move", 7, 1, 0, 0),
+            (5.0, "release", 7, 1, 1, 0),
+            (5.2, "idle", None, 1, 1, 0),  # placed
+            (6.0, "approach", 8, 1, 1, 0),
+            (7.0, "descend", 8, 1, 1, 0),
+            (8.0, "retreat", 8, 1, 1, 1),
+            (9.0, "idle", None, 1, 1, 1),  # grip failed, then backs off
+            (10.0, "approach", 9, 1, 1, 1),
+            (10.5, "lift", 9, 2, 1, 1),
+            (11.0, "idle", None, 2, 1, 2),  # dropped
+            (12.0, "approach", 3, 2, 1, 2),
+        ],
+    )
     log.finish(13.0)
     c = log.cycles
     assert [x.outcome for x in c] == ["placed", "grip_failed", "dropped", "open"]

@@ -52,13 +52,16 @@ class PickCycleLog:
     cycles: list[PickCycle] = field(default_factory=list)
     _tracks: dict[str, _Track] = field(default_factory=dict)
 
-    def update(self, t: float, robot: str, phase: str, item: int | None, picks: int, placed: int,
-               aborts: int) -> None:
+    def update(
+        self, t: float, robot: str, phase: str, item: int | None, picks: int, placed: int, aborts: int
+    ) -> None:
         """Record ``robot``'s phase at time ``t`` with its cumulative pick, place and abort counters."""
         tr = self._tracks.get(robot)
         if tr is None:
             self._tracks[robot] = _Track(phase, t, self._open(robot, item, t, phase), picks, placed, aborts)
             return
+        if tr.cycle is not None and aborts > tr.aborts and tr.cycle.gave_up_in is None:
+            tr.cycle.gave_up_in = tr.phase  # the phase it was in when it gave up
         if phase == tr.phase:
             if tr.cycle is not None and tr.cycle.item is None:
                 tr.cycle.item = item
@@ -83,7 +86,7 @@ class PickCycleLog:
             c.outcome = "placed"
         else:
             c.outcome = "dropped" if picks > tr.picks else "grip_failed"
-            c.gave_up_in = tr.phase
+            c.gave_up_in = c.gave_up_in or tr.phase
         self.cycles.append(c)
         tr.cycle = None
 
@@ -111,8 +114,11 @@ class PickCycleLog:
         for p in [*names, "total"]:
             xs = np.array([c.duration if p == "total" else c.phases.get(p, 0.0) for c in placed], float)
             if len(xs):
-                stats[p] = {"mean": float(xs.mean()), "median": float(np.median(xs)),
-                            "p90": float(np.percentile(xs, 90))}
+                stats[p] = {
+                    "mean": float(xs.mean()),
+                    "median": float(np.median(xs)),
+                    "p90": float(np.percentile(xs, 90)),
+                }
         out["placed_seconds"] = stats
         out["grip_failure_share"] = (out["outcomes"].get("grip_failed", 0) / len(done)) if done else None
         return out
