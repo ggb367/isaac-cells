@@ -167,7 +167,7 @@ class Runtime:
         privileged: bool | None = None,
         sees_faults: bool | None = None,
     ) -> Binding:
-        """Bind ``controller`` to ``machines``.
+        """Bind ``controller`` to ``machines`` (before or during a run).
 
         ``period``, ``privileged`` and ``sees_faults`` override its ``spec()``.
         """
@@ -189,6 +189,9 @@ class Runtime:
         for mid in ids:
             self._owner[mid] = b
         self.bindings.append(b)
+        if self._started:  # attached mid-run: reset it now, as the first step resets the others
+            self.ctx.state = self.plant.state() if b.privileged else None
+            controller.reset(self.ctx)
         return b
 
     def _observe(self, binding: Binding) -> dict[str, dict[str, Any]]:

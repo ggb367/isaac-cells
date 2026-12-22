@@ -83,12 +83,13 @@ class Counter:
     period: float
     hold: bool = False
     calls: list[tuple[float, tuple[str, ...]]] = field(default_factory=list)
+    resets: int = 0
 
     def spec(self) -> ControllerSpec:
         return ControllerSpec(period=self.period)
 
     def reset(self, ctx) -> None:
-        pass
+        self.resets += 1
 
     def act(self, obs, ctx):
         self.calls.append((ctx.time, tuple(sorted(obs))))
@@ -110,6 +111,17 @@ def test_periods_holding_and_dict_by_machine():
     assert held and set(held) == {1}  # returned None after the first call: the first action is re-applied
     with pytest.raises(ValueError, match="already"):
         rt.attach(Counter(1.0), ["c0_link"])
+
+
+def test_attach_mid_run_resets_once():
+    rt = Runtime(FakePlant(line(1)))
+    first, late = Counter(0.1), Counter(0.1)
+    rt.attach(first, ["c0_link"])
+    rt.run(0.5)
+    rt.attach(late, ["c0_feed_1"])
+    rt.run(0.5)
+    assert (first.resets, late.resets) == (1, 1)
+    assert late.calls
 
 
 def test_setpoint_reaches_observation_and_random_swap():
