@@ -14,13 +14,14 @@ orientation) and ``gripper`` (bool).
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
-from isaac_cells.spatial import quat_from_yaw, quat_mul
+from isaac_cells.spatial import quat_from_axis_angle, quat_from_yaw, quat_mul, quat_to_matrix
 
 from ..interface import Action, ControlContext, ControllerSpec, Observation
 
@@ -47,6 +48,89 @@ def item_top(item: Mapping[str, Any]) -> np.ndarray:
     return np.asarray(item["position"], float) + np.array([0.0, 0.0, float(item["size"][2]) / 2])
 
 
+def item_normal(item: Mapping[str, Any]) -> np.ndarray:
+    """Outward normal of the item's top face (``normal`` when reported, else straight up)."""
+    n = np.asarray(item.get("normal", (0.0, 0.0, 1.0)), float)
+    return n / float(np.linalg.norm(n))
+
+
+def item_corners(item: Mapping[str, Any]) -> np.ndarray:
+    """The item's eight box corners (8, 3), from ``orientation`` when reported, else upright."""
+    rot = quat_to_matrix(item.get("orientation", (1.0, 0.0, 0.0, 0.0)))
+    half = np.asarray(item["size"], float) / 2
+    signs = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
+    return np.asarray(item["position"], float) + (signs * half) @ rot.T
+
+
+def _hull(pts: np.ndarray) -> np.ndarray:
+    """Convex hull of 2D points, counter-clockwise (monotone chain)."""
+    p = sorted(map(tuple, pts))
+    if len(p) < 3:
+        return np.asarray(p)
+
+    def side(o: tuple, a: tuple, b: tuple) -> float:
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lo: list[tuple] = []
+    hi: list[tuple] = []
+    for q in p:
+        while len(lo) >= 2 and side(lo[-2], lo[-1], q) <= 0:
+            lo.pop()
+        lo.append(q)
+    for q in reversed(p):
+        while len(hi) >= 2 and side(hi[-2], hi[-1], q) <= 0:
+            hi.pop()
+        hi.append(q)
+    return np.asarray(lo[:-1] + hi[:-1])
+
+
+def _inside(pts: np.ndarray, poly: np.ndarray, margin: float) -> np.ndarray:
+    """Which 2D points lie inside a counter-clockwise convex outline, at least ``margin`` from its edges."""
+    inside = np.ones(len(pts), bool)
+    for i in range(len(poly)):
+        e = poly[(i + 1) % len(poly)] - poly[i]
+        norm = float(np.linalg.norm(e))
+        if norm < 1e-9:
+            continue
+        cross = (e[0] * (pts[:, 1] - poly[i][1]) - e[1] * (pts[:, 0] - poly[i][0])) / norm
+        inside &= cross >= margin
+    return inside
+
+
+_GRID = np.stack(np.meshgrid(*[np.linspace(-1.0, 1.0, 6)] * 3, indexing="ij"), -1).reshape(-1, 3)
+
+
+def rests_on(
+    upper: Mapping[str, Any], lower: Mapping[str, Any], gap: float = 0.04, margin: float = 0.02
+) -> bool:
+    """Whether ``upper`` lies on ``lower``'s top face, so lifting ``lower`` would drag it along.
+
+    Part of ``upper``'s volume (a grid of points through its box) lies over ``lower``'s outline (at least
+    ``margin`` inside it) within ``gap`` of ``lower``'s top face, taken as a plane, so a tilted face counts
+    where it is high. A side neighbour only touches the outline, so it does not count; neither does an item
+    that is not higher.
+    """
+    face = item_top(lower)
+    n = item_normal(lower)
+    cu, cl = item_corners(upper), item_corners(lower)
+    if (
+        float(cu[:, 2].max()) <= float(cl[:, 2].max()) + 0.02
+        or float(cu[:, 2].min()) > float(cl[:, 2].max()) + gap
+    ):
+        return False
+    reach = float(np.linalg.norm(upper["size"]) + np.linalg.norm(lower["size"])) / 2
+    if math.dist(upper["position"][:2], lower["position"][:2]) > reach:
+        return False
+    rot = quat_to_matrix(upper.get("orientation", (1.0, 0.0, 0.0, 0.0)))
+    pts = np.asarray(upper["position"], float) + (_GRID * np.asarray(upper["size"], float) / 2) @ rot.T
+    pts = pts[_inside(pts[:, :2], _hull(cl[:, :2]), margin)]
+    if not len(pts):
+        return False
+    # each point's height above the top face's plane (a tilted face slopes)
+    above = (pts - face) @ n / max(float(n[2]), 0.3)
+    return bool((np.abs(above) <= gap).any())
+
+
 def item_height(item: Mapping[str, Any]) -> float:
     """The item's height as it lies (``height`` when reported, else ``size[2]``)."""
     return float(item.get("height", item["size"][2]))
@@ -59,6 +143,15 @@ def held_size(item: Mapping[str, Any]) -> np.ndarray:
     rest = list(size)
     rest.remove(min(rest, key=lambda v: abs(v - h)))
     return np.array([*rest, h])
+
+
+def _align(normal: np.ndarray) -> np.ndarray | None:
+    """The smallest rotation taking straight up to ``normal`` (None when it is up already)."""
+    axis = np.cross([0.0, 0.0, 1.0], normal)
+    sin = float(np.linalg.norm(axis))
+    if sin < 1e-6:
+        return None
+    return quat_from_axis_angle(axis / sin, float(np.arctan2(sin, normal[2])))
 
 
 def _polar(p: np.ndarray, base: np.ndarray) -> tuple[float, float, float]:
@@ -96,6 +189,8 @@ class _Arm:
     aborts: int = 0
     transit: float = 0.0  # lowest tool height while moving to and from the pick spot (a bin's walls)
     descend_from: float = 0.0
+    align: np.ndarray | None = None  # turns the tool's axis onto a tilted face's normal
+    offset: float = 0.0  # tool distance from the face along its normal while gripping
     best: float = np.inf  # closest the tool has come to its approach goal, and since when
     best_since: float = 0.0
 
@@ -134,6 +229,7 @@ class ScriptedPickPlace:
     descend_speed: float = 0.4
     timeout: float = 3.0
     approach_timeout: float = 6.0
+    standoff: float = 0.08  # come straight down to this far off the face, then in along its normal
     stall_time: float = 0.3
     period: float = 1.0 / 60.0
     arms: dict[str, _Arm] = field(default_factory=dict)
@@ -199,6 +295,8 @@ class ScriptedPickPlace:
         arm.phase, arm.since = phase, now
         arm.rise_since = None  # climbing time is capped per phase, so an out-of-reach height cannot loop
         arm.best, arm.best_since = np.inf, now
+        if phase != DESCEND:
+            arm.align = None  # level again once it lifts (or gives up)
 
     def _step(self, rid: str, o: Observation, now: float, dt: float) -> Action:
         arm = self.arms.setdefault(rid, _Arm())
@@ -242,6 +340,7 @@ class ScriptedPickPlace:
                 arm.best, arm.best_since = dist, now
             if np.linalg.norm((goal - tool)[:2]) <= self.tolerance * 2 and abs(goal[2] - tool[2]) < 0.05:
                 arm.descend_from = float(tool[2] - top[2])
+                arm.offset = self.standoff
                 self._enter(arm, DESCEND, now)
             elif (
                 now - arm.best_since > self.approach_timeout
@@ -253,10 +352,16 @@ class ScriptedPickPlace:
             pos = np.asarray(item["position"], float)
             top = item_top(item)
             v = self._velocity(arm, int(arm.item if arm.item is not None else -1), pos, now)
-            goal = top + v * self.lead - np.array([0.0, 0.0, self.press])
+            n = item_normal(item)
+            arm.align = _align(n)  # the cup meets a tilted face square on
+            stand = top + v * self.lead + n * self.standoff
             assert arm.target is not None
-            arm.target[:2] = goal[:2]  # follow the item horizontally at once, come down at the speed limit
-            arm.target[2] = max(goal[2], arm.target[2] - self.descend_speed * dt)
+            if arm.target[2] > stand[2] + 1e-6:  # down to the standoff above the face, following the item
+                arm.target[:2] = stand[:2]
+                arm.target[2] = max(stand[2], arm.target[2] - self.descend_speed * dt)
+            else:  # then in along the face's normal until the cup presses on it
+                arm.offset = max(-self.press, arm.offset - self.descend_speed * dt)
+                arm.target = top + v * self.lead + n * arm.offset
             if holding is not None and holding != arm.item:  # gripped another item (one under it in a pile)
                 arm.aborts += 1
                 self._enter(arm, RETREAT, now)
@@ -344,13 +449,20 @@ class ScriptedPickPlace:
         return {"ee_pose": (tuple(arm.target), self._orientation(arm)), "gripper": grip}
 
     def _orientation(self, arm: _Arm) -> tuple[float, ...]:
-        """Home tool orientation turned about z by the arm's swing, so a held item turns with the robot."""
+        """Home tool orientation turned about z by the arm's swing, so a held item turns with the robot.
+
+        While gripping a tilted face it is also turned so the tool's axis meets the face square on.
+        """
         if arm.base is None or arm.home_angle is None or arm.target is None or arm.orientation is None:
-            return tuple(arm.orientation or (1.0, 0.0, 0.0, 0.0))
+            q0 = np.asarray(arm.orientation or (1.0, 0.0, 0.0, 0.0), float)
+            return tuple(float(x) for x in (quat_mul(arm.align, q0) if arm.align is not None else q0))
         a = _polar(arm.target, arm.base)[1]
         ref = arm.angle if arm.angle is not None else arm.home_angle
         a += 2 * np.pi * round((ref - a) / (2 * np.pi))
-        return tuple(float(x) for x in quat_mul(quat_from_yaw(a - arm.home_angle), arm.orientation))
+        q = quat_mul(quat_from_yaw(a - arm.home_angle), arm.orientation)
+        if arm.align is not None:
+            q = quat_mul(arm.align, q)
+        return tuple(float(x) for x in q)
 
     def _transfer_path(self, arm: _Arm, tool: np.ndarray) -> list[np.ndarray]:
         """Waypoints from the tool to the place point: pull in (if the swing is large), wait point, place."""

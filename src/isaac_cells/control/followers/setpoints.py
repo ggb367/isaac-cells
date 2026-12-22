@@ -18,7 +18,7 @@ from isaac_cells.robots import ROBOTS
 
 from ..central.controller import along
 from ..interface import Action, ControlContext, ControllerSpec, Observation
-from .pick_place import IDLE, ScriptedPickPlace, item_height, item_top
+from .pick_place import IDLE, ScriptedPickPlace, item_height, item_top, rests_on
 
 
 @dataclass
@@ -98,11 +98,13 @@ class LocalPickPlace(ScriptedPickPlace):
 
     reach_margin: float = 0.85
     min_window: float = 0.3
-    min_flat: float = 0.9  # bins: the cup needs a top face within about 25 degrees of level
+    min_flat: float = 0.7  # bins: the cup tilts to meet a face up to about 45 degrees from level
     wall_clearance: float = 0.15  # bins: tool height above the wall top moving in and out
     wrist: float = 0.3  # bins: wrist centre above the item top while gripping, for the 3D reach check
-    retry_s: float = 10.0  # an item a robot failed to grip is skipped by it for this long
+    retry_s: float = 10.0  # an item a robot failed to grip is skipped by it this long, doubling per failure
+    retry_max_s: float = 120.0
     _skip: dict[tuple[str, int], float] = field(default_factory=dict)
+    _fails: dict[tuple[str, int], int] = field(default_factory=dict)
     _aborts: dict[str, int] = field(default_factory=dict)
     _now: float = 0.0
     place_height: float = 0.01
@@ -115,7 +117,7 @@ class LocalPickPlace(ScriptedPickPlace):
         """Index pick and place belts from the layout."""
         super().reset(ctx)
         self._picks, self._places, self._claims = defaultdict(list), {}, {}
-        self._skip, self._aborts = {}, {}
+        self._skip, self._aborts, self._fails = {}, {}, {}
         for c in ctx.layout.connections:
             if c.by_ports:
                 continue
@@ -136,7 +138,8 @@ class LocalPickPlace(ScriptedPickPlace):
             claim = self._claims.get(rid)
             if arm is not None and arm.aborts > self._aborts.get(rid, 0):  # it failed this one: try others
                 if claim is not None:
-                    self._skip[(rid, claim)] = ctx.time + self.retry_s
+                    n = self._fails[(rid, claim)] = self._fails.get((rid, claim), 0) + 1
+                    self._skip[(rid, claim)] = ctx.time + min(self.retry_s * 2 ** (n - 1), self.retry_max_s)
                 claim = None
                 self._claims.pop(rid, None)
             self._aborts[rid] = arm.aborts if arm is not None else 0
@@ -157,7 +160,7 @@ class LocalPickPlace(ScriptedPickPlace):
                 o["setpoint"] = {"pick": claim, "place": self._place(robot, items[claim], layout)}
                 b = self._bin_of(robot, items[claim], layout)
                 if b is not None:  # clear the bin's walls on the way in and out
-                    wall = float(b.params.get("top_z", self.top_z)) + float(b.params.get("wall_height", 0.4))
+                    wall = float(b.params.get("top_z", self.top_z)) + float(b.params["wall_height"])
                     o["setpoint"]["transit"] = wall + self.wall_clearance
             local[rid] = o
         return super().act(local, ctx)
@@ -205,18 +208,8 @@ class LocalPickPlace(ScriptedPickPlace):
         return (1, -float(top[2]))
 
     def _covered(self, iid: int, it: Mapping[str, Any], items: Mapping[int, Mapping[str, Any]]) -> bool:
-        """Whether another, higher item overhangs this one's top face centre (the cup would land on it)."""
-        top = item_top(it)
-        for jid, o in items.items():
-            if jid == iid:
-                continue
-            p, s = o["position"], o["size"]
-            if (
-                float(item_top(o)[2]) > float(top[2]) + 0.02
-                and math.dist(p[:2], top[:2]) < max(s[:2]) / 2 + 0.04
-            ):
-                return True
-        return False
+        """Whether another item lies on this one anywhere (lifting it would drag that item along)."""
+        return any(jid != iid and rests_on(o, it) for jid, o in items.items())
 
     def _bin_of(self, robot: MachineSpec, it: Mapping[str, Any], layout: LayoutSpec) -> MachineSpec | None:
         x, y, _ = it["position"]

@@ -1,5 +1,7 @@
 """Robots picking from a bin: which pile items they choose, and the wall-clearing setpoint (no GPU)."""
 
+import numpy as np
+
 from isaac_cells.control.followers.setpoints import LocalPickPlace
 from isaac_cells.control.interface import ControlContext
 from isaac_cells.layout.cells import pile_cell
@@ -35,13 +37,13 @@ def test_takes_the_top_of_the_pile_and_skips_tilted_or_covered_items():
         1: _item(b.x, b.y + 0.3, 1.0),
         2: _item(b.x + 0.4, b.y + 0.3, 1.2, flat=0.5),  # tipped: no level face for the cup
         3: _item(b.x - 0.4, b.y + 0.3, 1.1),
-        4: _item(b.x - 0.45, b.y + 0.32, 1.3, size=(0.5, 0.4, 0.3)),  # overhangs item 3
+        4: _item(b.x - 0.45, b.y + 0.32, 1.4, size=(0.5, 0.4, 0.3)),  # overhangs item 3
     }
     assert picker._choose(robot, items, layout) == 4
     del items[4]
     assert picker._choose(robot, items, layout) == 3
     items[4] = _item(
-        b.x - 0.45, b.y + 0.32, 1.3, size=(0.5, 0.4, 0.3), flat=0.5
+        b.x - 0.45, b.y + 0.32, 1.4, size=(0.5, 0.4, 0.3), flat=0.5
     )  # still over 3, not pickable
     assert picker._choose(robot, items, layout) == 1
 
@@ -65,3 +67,45 @@ def test_bin_pick_carries_a_transit_height_above_the_walls():
     sp = picker.arms["c0_robot_1"].transit
     wall = picker.top_z + float(b.params["wall_height"])
     assert sp == wall + picker.wall_clearance
+
+
+def test_an_item_lying_on_the_edge_covers_it_but_a_side_neighbour_does_not():
+    import math
+
+    from isaac_cells.control.followers.pick_place import rests_on
+    from isaac_cells.spatial import quat_from_yaw
+
+    big = _item(0.0, 0.0, 1.0, size=(0.5, 0.4, 0.3))
+    on_edge = _item(0.06, 0.17, 1.1, size=(0.2, 0.15, 0.1))  # the seed-2 loss: off the centre, on the edge
+    beside = _item(0.0, 0.35, 1.2, size=(0.4, 0.3, 0.4))  # taller, touching the side
+    assert rests_on(on_edge, big)
+    assert not rests_on(beside, big)
+    assert not rests_on(big, on_edge)
+    turned = dict(beside, orientation=tuple(quat_from_yaw(math.pi / 4)))  # a turned neighbour reaches over
+    assert rests_on(dict(turned, position=(0.0, 0.3, 1.0 + 0.2 - 0.01)), big)
+
+
+def test_a_tilted_flat_pack_leaning_on_a_box_edge_covers_it():
+    from isaac_cells.control.followers.pick_place import rests_on
+    from isaac_cells.spatial import quat_from_axis_angle
+
+    box = _item(0.0, 0.0, 1.0)  # 0.3 x 0.2, top at 1.0
+    pack = {  # the seed-1 loss: a 38 x 28 cm flat pack on the box's edge, dipping away from it
+        "position": (0.2, 0.0, 1.0027),
+        "size": (0.38, 0.28, 0.03),
+        "orientation": tuple(quat_from_axis_angle((0.0, 1.0, 0.0), 0.15)),
+    }
+    assert rests_on(pack, box)
+
+
+def test_a_box_resting_on_the_high_side_of_a_tilted_box_covers_it():
+    from isaac_cells.control.followers.pick_place import rests_on
+    from isaac_cells.spatial import quat_from_axis_angle, quat_to_matrix
+
+    q = tuple(quat_from_axis_angle((1.0, 0.0, 0.0), 0.3))
+    n = quat_to_matrix(q)[:, 2]
+    low = {"position": (0.0, 0.0, 0.925), "size": (0.3, 0.2, 0.15), "orientation": q, "normal": tuple(n)}
+    low["top"] = tuple(np.asarray(low["position"]) + n * 0.075)
+    rise = 0.09 * np.tan(0.3)  # the face is this much higher 9 cm toward +y than at its centre
+    upper = _item(0.0, 0.22, float(low["top"][2]) + rise + 0.02 + 0.2, size=(0.35, 0.25, 0.2))
+    assert rests_on(upper, low)
