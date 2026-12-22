@@ -1,9 +1,11 @@
 """Scripted pick-and-place: follows a robot's assignment setpoint. Pure Python.
 
 The setpoint is ``{"pick": item_id, "place": (x, y, z)}``, where ``place`` is where the tool should be when
-the item sits on the output belt. The robot moves above the item, follows it down with suction on until
-attached, lifts, moves above the place point, waits until the spot is clear, lowers, releases, and rises. No
-timers: each step ends when its condition is met; with no assignment the robot returns home and idles.
+the item sits on the output belt, plus an optional ``transit`` height: the tool stays at or above it moving
+to the item and the held item clears it leaving (a bin's wall top). The robot moves above the item, follows
+it down with suction on until attached, lifts, moves above the place point, waits until the spot is clear,
+lowers, releases, and rises. No timers: each step ends when its condition is met; with no assignment the robot
+returns home and idles.
 
 Observations used: ``tool_position``, ``tool_orientation``, ``base_position`` (optional), ``holding`` (item id
 or None) and ``items`` (items in reach: id -> ``position``, ``size``). Actions: ``ee_pose`` (position,
@@ -33,6 +35,30 @@ IDLE, APPROACH, DESCEND, LIFT, MOVE, OVER, LOWER, RELEASE, RETREAT = (
     "release",
     "retreat",
 )
+
+
+def item_top(item: Mapping[str, Any]) -> np.ndarray:
+    """Centre of the item's top face.
+
+    From ``top`` when the plant reports it (any face may be up), else from an upright item's ``size``.
+    """
+    if item.get("top") is not None:
+        return np.asarray(item["top"], float)
+    return np.asarray(item["position"], float) + np.array([0.0, 0.0, float(item["size"][2]) / 2])
+
+
+def item_height(item: Mapping[str, Any]) -> float:
+    """The item's height as it lies (``height`` when reported, else ``size[2]``)."""
+    return float(item.get("height", item["size"][2]))
+
+
+def held_size(item: Mapping[str, Any]) -> np.ndarray:
+    """Footprint and height of an item as it is held: its other two sizes, then its height as it lies."""
+    size = [float(v) for v in item["size"]]
+    h = item_height(item)
+    rest = list(size)
+    rest.remove(min(rest, key=lambda v: abs(v - h)))
+    return np.array([*rest, h])
 
 
 def _polar(p: np.ndarray, base: np.ndarray) -> tuple[float, float, float]:
@@ -68,6 +94,10 @@ class _Arm:
     picks: int = 0
     placed: set[int] = field(default_factory=set)
     aborts: int = 0
+    transit: float = 0.0  # lowest tool height while moving to and from the pick spot (a bin's walls)
+    descend_from: float = 0.0
+    best: float = np.inf  # closest the tool has come to its approach goal, and since when
+    best_since: float = 0.0
 
 
 @dataclass
@@ -81,7 +111,8 @@ class ScriptedPickPlace:
     ``tolerance``: how close counts as arrived (m). ``press``: how far below the item top the tool aims while
     gripping.
     ``clearance``: free radius (m) around the place point before lowering. ``timeout``: seconds a grip or
-    release may take before the assignment is dropped. ``stall_time``: seconds the tool may stop descending
+    release may take before the assignment is dropped (``approach_timeout``: seconds an approach may go
+    without getting closer). ``stall_time``: seconds the tool may stop descending
     while lowering before it releases.
     """
 
@@ -102,6 +133,7 @@ class ScriptedPickPlace:
     lead: float = 0.15
     descend_speed: float = 0.4
     timeout: float = 3.0
+    approach_timeout: float = 6.0
     stall_time: float = 0.3
     period: float = 1.0 / 60.0
     arms: dict[str, _Arm] = field(default_factory=dict)
@@ -166,6 +198,7 @@ class ScriptedPickPlace:
     def _enter(self, arm: _Arm, phase: str, now: float) -> None:
         arm.phase, arm.since = phase, now
         arm.rise_since = None  # climbing time is capped per phase, so an out-of-reach height cannot loop
+        arm.best, arm.best_since = np.inf, now
 
     def _step(self, rid: str, o: Observation, now: float, dt: float) -> Action:
         arm = self.arms.setdefault(rid, _Arm())
@@ -188,6 +221,7 @@ class ScriptedPickPlace:
             pick = sp.get("pick")
             if pick is not None and pick in items and pick not in arm.placed and sp.get("place") is not None:
                 arm.item, arm.place = int(pick), np.asarray(sp["place"], float)
+                arm.transit = float(sp.get("transit", 0.0))
                 self._enter(arm, APPROACH, now)
         elif arm.phase in (APPROACH, DESCEND) and (item is None or sp.get("pick") != arm.item):
             arm.aborts += 1
@@ -195,38 +229,57 @@ class ScriptedPickPlace:
         elif arm.phase == APPROACH:
             assert item is not None
             pos = np.asarray(item["position"], float)
-            top = pos + np.array([0.0, 0.0, float(item["size"][2]) / 2])
+            top = item_top(item)
             v = self._velocity(arm, int(arm.item if arm.item is not None else -1), pos, now)
             goal = top + v * self.lead
             goal[2] = self._clear_height(pos, float(top[2]), items) + self.hover  # above taller neighbours
+            goal[2] = max(goal[2], arm.transit)
             others = {k: x for k, x in items.items() if k != arm.item}
-            self._go_clear(arm, tool, [goal], self._tool_req(arm, tool, [goal], others), dt)
+            req = max(self._tool_req(arm, tool, [goal], others), arm.transit)
+            self._go_clear(arm, tool, [goal], req, dt)
+            dist = float(np.linalg.norm(goal - tool))
+            if dist < arm.best - 0.01:
+                arm.best, arm.best_since = dist, now
             if np.linalg.norm((goal - tool)[:2]) <= self.tolerance * 2 and abs(goal[2] - tool[2]) < 0.05:
+                arm.descend_from = float(tool[2] - top[2])
                 self._enter(arm, DESCEND, now)
+            elif (
+                now - arm.best_since > self.approach_timeout
+            ):  # no closer for a while: out of reach or blocked
+                arm.aborts += 1
+                self._enter(arm, RETREAT, now)
         elif arm.phase == DESCEND:
             assert item is not None
             pos = np.asarray(item["position"], float)
-            top = pos + np.array([0.0, 0.0, float(item["size"][2]) / 2])
+            top = item_top(item)
             v = self._velocity(arm, int(arm.item if arm.item is not None else -1), pos, now)
             goal = top + v * self.lead - np.array([0.0, 0.0, self.press])
             assert arm.target is not None
             arm.target[:2] = goal[:2]  # follow the item horizontally at once, come down at the speed limit
             arm.target[2] = max(goal[2], arm.target[2] - self.descend_speed * dt)
-            if holding == arm.item:
+            if holding is not None and holding != arm.item:  # gripped another item (one under it in a pile)
+                arm.aborts += 1
+                self._enter(arm, RETREAT, now)
+            elif holding == arm.item:
                 arm.picks += 1
                 arm.belt_v = v.copy()
                 arm.prev_pos = {}
                 assert arm.place is not None
                 others = {k: x for k, x in items.items() if k != arm.item}
-                arm.held_size = np.asarray(item["size"], float)
+                arm.held_size = held_size(item)
                 clear = self._clear_height(pos, 0.0, others) + float(arm.held_size[2]) + 0.02
                 path = self._transfer_path(arm, tool)
                 arm.lift_z = max(float(arm.place[2]) + self.hover, float(tool[2]), clear + self.hover)
                 arm.lift_z = max(arm.lift_z, self._held_req(arm, tool, path, others))
+                arm.lift_z = max(
+                    arm.lift_z, arm.transit + float(arm.held_size[2])
+                )  # the item clears the walls
                 arm.low_z, arm.low_since = float(tool[2]), now
                 self._enter(arm, LIFT, now)
-            elif now - arm.since > self.timeout:
-                arm.aborts += 1
+            elif (
+                now - arm.since > self.timeout + max(arm.descend_from - self.hover, 0.0) / self.descend_speed
+            ):
+                arm.aborts += 1  # the timeout counts from the hover height: a deep bin takes longer
                 self._enter(arm, RETREAT, now)
         elif arm.phase == LIFT:  # rise while moving with the items around it, so none of them hits it
             assert arm.target is not None
@@ -446,7 +499,7 @@ class ScriptedPickPlace:
         for it in items.values():
             p = np.asarray(it["position"], float)
             if np.hypot(p[0] - pos[0], p[1] - pos[1]) <= self.neighbour_radius:
-                top = max(top, float(p[2]) + float(it["size"][2]) / 2)
+                top = max(top, float(item_top(it)[2]))
         return top
 
     def _wait_point(self, arm: _Arm) -> np.ndarray:

@@ -115,6 +115,7 @@ class SuctionGripper:
         assert self._robot is not None
         tool = self._robot.tool_pose().p
         pos, quat = pool.poses()
+        best, best_top = None, -np.inf
         for slot in pool.active():
             rot = quat_to_matrix(quat[slot])
             local = rot.T @ (tool - pos[slot])
@@ -123,9 +124,13 @@ class SuctionGripper:
             sign = 1.0 if rot[2, up] >= 0 else -1.0
             on_top = abs(sign * local[up] - size[up] / 2) <= self.contact_tolerance
             others = [i for i in range(3) if i != up]
-            if on_top and all(abs(local[i]) <= size[i] / 2 for i in others):
-                return slot
-        return None
+            top = float(pos[slot][2]) + abs(float(rot[2, up])) * size[up] / 2
+            if on_top and all(abs(local[i]) <= size[i] / 2 for i in others) and top > best_top:
+                best, best_top = (
+                    slot,
+                    top,
+                )  # in a pile a thin item can lie on one within tolerance: take the top one
+        return best
 
     def _attach(self, pool: ItemPool, slot: int) -> None:
         assert self._robot is not None

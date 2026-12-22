@@ -14,10 +14,11 @@ from typing import Any
 
 from isaac_cells.layout.geometry import chord
 from isaac_cells.layout.spec import LayoutSpec, MachineSpec
+from isaac_cells.robots import ROBOTS
 
 from ..central.controller import along
 from ..interface import Action, ControlContext, ControllerSpec, Observation
-from .pick_place import IDLE, ScriptedPickPlace
+from .pick_place import IDLE, ScriptedPickPlace, item_height, item_top
 
 
 @dataclass
@@ -90,12 +91,20 @@ class LocalPickPlace(ScriptedPickPlace):
     """Robots pick what reaches them, from local observations: the plant's own pick-and-place logic.
 
     Each idle robot takes the unclaimed item on its pick belts with the least belt left inside its reach
-    (and at least ``min_window`` m), and places it on its output belt. A setpoint ``{"active": False}`` (a
+    (and at least ``min_window`` m), or else the highest item with a level, uncovered top in a bin it picks
+    from (the top of the pile), and places it on its output belt. A setpoint ``{"active": False}`` (a
     replanner taking the robot out) stops new picks. Executed by ``ScriptedPickPlace``.
     """
 
     reach_margin: float = 0.85
     min_window: float = 0.3
+    min_flat: float = 0.9  # bins: the cup needs a top face within about 25 degrees of level
+    wall_clearance: float = 0.15  # bins: tool height above the wall top moving in and out
+    wrist: float = 0.3  # bins: wrist centre above the item top while gripping, for the 3D reach check
+    retry_s: float = 10.0  # an item a robot failed to grip is skipped by it for this long
+    _skip: dict[tuple[str, int], float] = field(default_factory=dict)
+    _aborts: dict[str, int] = field(default_factory=dict)
+    _now: float = 0.0
     place_height: float = 0.01
     top_z: float = 0.8
     _picks: dict[str, list[str]] = field(default_factory=dict)
@@ -106,6 +115,7 @@ class LocalPickPlace(ScriptedPickPlace):
         """Index pick and place belts from the layout."""
         super().reset(ctx)
         self._picks, self._places, self._claims = defaultdict(list), {}, {}
+        self._skip, self._aborts = {}, {}
         for c in ctx.layout.connections:
             if c.by_ports:
                 continue
@@ -124,10 +134,17 @@ class LocalPickPlace(ScriptedPickPlace):
             arm = self.arms.get(rid)
             busy = arm is not None and arm.phase != IDLE
             claim = self._claims.get(rid)
+            if arm is not None and arm.aborts > self._aborts.get(rid, 0):  # it failed this one: try others
+                if claim is not None:
+                    self._skip[(rid, claim)] = ctx.time + self.retry_s
+                claim = None
+                self._claims.pop(rid, None)
+            self._aborts[rid] = arm.aborts if arm is not None else 0
+            self._now = ctx.time
             items: Mapping[int, Mapping[str, Any]] = o.get("items", {})
             robot = layout.machine(rid)
             if claim is not None and (
-                claim not in items or (not busy and self._left(robot, items[claim], layout) is None)
+                claim not in items or (not busy and self._key(robot, items[claim], layout) is None)
             ):
                 claim = None
             if claim is None and not busy and sp.get("active", True):
@@ -138,6 +155,10 @@ class LocalPickPlace(ScriptedPickPlace):
             else:
                 self._claims[rid] = claim
                 o["setpoint"] = {"pick": claim, "place": self._place(robot, items[claim], layout)}
+                b = self._bin_of(robot, items[claim], layout)
+                if b is not None:  # clear the bin's walls on the way in and out
+                    wall = float(b.params.get("top_z", self.top_z)) + float(b.params.get("wall_height", 0.4))
+                    o["setpoint"]["transit"] = wall + self.wall_clearance
             local[rid] = o
         return super().act(local, ctx)
 
@@ -145,16 +166,68 @@ class LocalPickPlace(ScriptedPickPlace):
         self, robot: MachineSpec, items: Mapping[int, Mapping[str, Any]], layout: LayoutSpec
     ) -> int | None:
         taken = {c for r, c in self._claims.items() if r != robot.machine_id}
-        best: tuple[float, int] | None = None
+        best: tuple[tuple[int, float], int] | None = None
         for iid, it in items.items():
-            if iid in taken or (
-                self.arms.get(robot.machine_id) and iid in self.arms[robot.machine_id].placed
+            if (
+                iid in taken
+                or self._skip.get((robot.machine_id, int(iid)), -math.inf) > self._now
+                or (self.arms.get(robot.machine_id) and iid in self.arms[robot.machine_id].placed)
             ):
                 continue
-            left = self._left(robot, it, layout)
-            if left is not None and left >= self.min_window and (best is None or left < best[0]):
-                best = (left, int(iid))
+            key = self._key(robot, it, layout)
+            if key is not None and key[0] == 1 and self._covered(int(iid), it, items):
+                continue
+            if key is not None and (best is None or key < best[0]):
+                best = (key, int(iid))
         return None if best is None else best[1]
+
+    def _key(self, robot: MachineSpec, it: Mapping[str, Any], layout: LayoutSpec) -> tuple[int, float] | None:
+        """How urgent an item is for this robot, or None if it cannot pick it (smaller first).
+
+        On a belt: the least belt left inside reach. In a bin: the top of the pile first, and only items
+        whose top face is level enough for the cup.
+        """
+        left = self._left(robot, it, layout)
+        if left is not None:
+            return (0, left) if left >= self.min_window else None
+        if self._bin_of(robot, it, layout) is None or float(it.get("flat", 1.0)) < self.min_flat:
+            return None
+        top = item_top(it)
+        mount = float(
+            robot.params.get(
+                "mount_height", ROBOTS[robot.asset].mount_height if robot.asset in ROBOTS else 0.0
+            )
+        )
+        shoulder = (*robot.pose.xy, robot.pose.z + mount)
+        wrist = (float(top[0]), float(top[1]), float(top[2]) + self.wrist)
+        if math.dist(wrist, shoulder) > float(robot.params["reach"]) * self.reach_margin:
+            return None  # out of reach in 3D: a pile is higher than a belt
+        return (1, -float(top[2]))
+
+    def _covered(self, iid: int, it: Mapping[str, Any], items: Mapping[int, Mapping[str, Any]]) -> bool:
+        """Whether another, higher item overhangs this one's top face centre (the cup would land on it)."""
+        top = item_top(it)
+        for jid, o in items.items():
+            if jid == iid:
+                continue
+            p, s = o["position"], o["size"]
+            if (
+                float(item_top(o)[2]) > float(top[2]) + 0.02
+                and math.dist(p[:2], top[:2]) < max(s[:2]) / 2 + 0.04
+            ):
+                return True
+        return False
+
+    def _bin_of(self, robot: MachineSpec, it: Mapping[str, Any], layout: LayoutSpec) -> MachineSpec | None:
+        x, y, _ = it["position"]
+        for bid in self._picks.get(robot.machine_id, []):
+            b = layout.machine(bid)
+            if b.kind != "bin" or b.footprint is None:
+                continue
+            lx, ly = b.pose.inverse().point(x, y)
+            if abs(lx) <= b.footprint.length / 2 and abs(ly) <= b.footprint.width / 2:
+                return b
+        return None
 
     def _belt_of(self, robot: MachineSpec, it: Mapping[str, Any], layout: LayoutSpec) -> MachineSpec | None:
         x, y, _ = it["position"]
@@ -187,7 +260,7 @@ class LocalPickPlace(ScriptedPickPlace):
         self, robot: MachineSpec, it: Mapping[str, Any], layout: LayoutSpec
     ) -> tuple[float, float, float]:
         belt = layout.machine(self._places[robot.machine_id])
-        z = float(belt.params.get("top_z", self.top_z)) + float(it["size"][2]) + self.place_height
+        z = float(belt.params.get("top_z", self.top_z)) + item_height(it) + self.place_height
         line = belt.centreline()
         if line is None:
             return (belt.pose.x, belt.pose.y, z)
