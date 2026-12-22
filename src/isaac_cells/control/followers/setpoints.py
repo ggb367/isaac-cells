@@ -171,18 +171,54 @@ class LocalPickPlace(ScriptedPickPlace):
         taken = {c for r, c in self._claims.items() if r != robot.machine_id}
         best: tuple[tuple[int, float], int] | None = None
         for iid, it in items.items():
-            if (
-                iid in taken
-                or self._skip.get((robot.machine_id, int(iid)), -math.inf) > self._now
-                or (self.arms.get(robot.machine_id) and iid in self.arms[robot.machine_id].placed)
-            ):
-                continue
-            key = self._key(robot, it, layout)
-            if key is not None and key[0] == 1 and self._covered(int(iid), it, items):
-                continue
-            if key is not None and (best is None or key < best[0]):
+            why, key = self._judge(robot, int(iid), it, items, layout, taken)
+            if why is None and key is not None and (best is None or key < best[0]):
                 best = (key, int(iid))
         return None if best is None else best[1]
+
+    def _judge(
+        self, robot: MachineSpec, iid: int, it: Mapping[str, Any], items: Mapping[int, Mapping[str, Any]],
+        layout: LayoutSpec, taken: set[int],
+    ) -> tuple[str | None, tuple[int, float] | None]:
+        """Why this robot would not pick an item now (None: it may), and the item's urgency key."""
+        arm = self.arms.get(robot.machine_id)
+        if iid in taken:
+            return "taken", None
+        if self._skip.get((robot.machine_id, iid), -math.inf) > self._now:
+            return "skipped", None
+        if arm and iid in arm.placed:
+            return "placed", None
+        key = self._key(robot, it, layout)
+        if key is None:
+            return self._unpickable(robot, it, layout), None
+        if key[0] == 1 and self._covered(iid, it, items):
+            return "covered", key
+        return None, key
+
+    def _unpickable(self, robot: MachineSpec, it: Mapping[str, Any], layout: LayoutSpec) -> str:
+        """Why ``_key`` refused an item."""
+        if self._belt_of(robot, it, layout) is not None:
+            return "short_window" if self._left(robot, it, layout) is not None else "outside_reach"
+        if self._bin_of(robot, it, layout) is None:
+            return "not_on_pick_machine"
+        if float(it.get("flat", 1.0)) < self.min_flat:
+            return "tilted"
+        return "outside_reach"
+
+    def explain(self, robot: str, obs: Observation, layout: LayoutSpec) -> dict[int, str]:
+        """For every item the robot observes: ``pickable`` or the reason it would not pick it now.
+
+        Uses the same tests as the choice, so a diagnosis cannot drift from what the robot does. Reasons:
+        ``taken`` (another robot's claim), ``skipped`` (it failed to grip it recently), ``placed``,
+        ``not_on_pick_machine``, ``outside_reach`` (outside the reach margin), ``short_window`` (too little
+        belt left in reach), ``tilted`` (top face too steep for the cup),
+        ``covered`` (another item rests on it).
+        """
+        spec = layout.machine(robot)
+        items: Mapping[int, Mapping[str, Any]] = obs.get("items", {})
+        taken = {c for r, c in self._claims.items() if r != robot}
+        return {int(i): self._judge(spec, int(i), it, items, layout, taken)[0] or "pickable"
+                for i, it in items.items()}
 
     def _key(self, robot: MachineSpec, it: Mapping[str, Any], layout: LayoutSpec) -> tuple[int, float] | None:
         """How urgent an item is for this robot, or None if it cannot pick it (smaller first).

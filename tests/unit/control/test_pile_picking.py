@@ -109,3 +109,21 @@ def test_a_box_resting_on_the_high_side_of_a_tilted_box_covers_it():
     rise = 0.09 * np.tan(0.3)  # the face is this much higher 9 cm toward +y than at its centre
     upper = _item(0.0, 0.22, float(low["top"][2]) + rise + 0.02 + 0.2, size=(0.35, 0.25, 0.2))
     assert rests_on(upper, low)
+
+
+def test_explain_gives_the_reason_the_choice_skipped_each_item():
+    layout, picker, robot = _setup()
+    b = layout.machine("c0_bin").pose
+    items = {
+        1: _item(b.x, b.y + 0.3, 1.0),
+        2: _item(b.x + 0.4, b.y + 0.3, 1.2, flat=0.5),
+        3: _item(b.x - 0.4, b.y + 0.3, 1.1),
+        4: _item(b.x - 0.45, b.y + 0.32, 1.4, size=(0.5, 0.4, 0.3)),
+        5: _item(b.x, b.y - 0.75, 0.6),
+        6: _item(b.x + 5.0, b.y, 1.0),  # not on anything the robot picks from
+    }
+    picker._claims["c0_robot_2"] = 1
+    why = picker.explain(robot.machine_id, {"items": items}, layout)
+    assert why == {1: "taken", 2: "tilted", 3: "covered", 4: "pickable", 5: "outside_reach",
+                   6: "not_on_pick_machine"}
+    assert picker._choose(robot, items, layout) == 4
