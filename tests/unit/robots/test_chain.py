@@ -14,8 +14,11 @@ def _offset(x: float = 0.0, z: float = 0.0) -> np.ndarray:
 def _arm() -> Chain:
     """Yaw at the base, then two pitch joints with 1 m links along x."""
     y, z = np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0])
-    return Chain(np.eye(4), [ChainJoint(_offset(), z), ChainJoint(_offset(), y), ChainJoint(_offset(1.0), y)],
-                 _offset(1.0))
+    return Chain(
+        np.eye(4),
+        [ChainJoint(_offset(), z), ChainJoint(_offset(), y), ChainJoint(_offset(1.0), y)],
+        _offset(1.0),
+    )
 
 
 def test_fk_of_a_straight_and_a_bent_arm():

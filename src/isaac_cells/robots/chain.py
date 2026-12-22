@@ -18,9 +18,13 @@ type Vec = Sequence[float] | np.ndarray
 def _rot(axis: np.ndarray, angle: float) -> np.ndarray:
     x, y, z = axis
     c, s, t = np.cos(angle), np.sin(angle), 1.0 - np.cos(angle)
-    return np.array([[t * x * x + c, t * x * y - s * z, t * x * z + s * y],
-                     [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
-                     [t * x * z - s * y, t * y * z + s * x, t * z * z + c]])
+    return np.array(
+        [
+            [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+            [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+            [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
+        ]
+    )
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,7 @@ class Reach:
     q: np.ndarray | None
     position_error: float
     axis_error: float
+    seed: int | None = None  # index of the seed the solution came from
 
 
 @dataclass
@@ -66,12 +71,22 @@ class Chain:
         return self.frames(q)[-1]
 
     def reach(
-        self, position: Vec, z_axis: Vec | None, lower: Vec, upper: Vec, seeds: Sequence[Vec], *,
+        self,
+        position: Vec,
+        z_axis: Vec | None,
+        lower: Vec,
+        upper: Vec,
+        seeds: Sequence[Vec],
+        *,
+        axis: int = 2,
         tol: float = 0.005,
-        axis_tol: float = 0.02, iters: int = 200, damping: float = 0.05,
+        axis_tol: float = 0.02,
+        iters: int = 200,
+        damping: float = 0.05,
     ) -> Reach:
-        """Damped least squares from each seed: tool at ``position`` and, if given, tool +z along ``z_axis``.
+        """Damped least squares from each seed: tool at ``position``, its ``axis`` column along ``z_axis``.
 
+        ``axis`` 2 is the tool's +z; ``z_axis`` None leaves the orientation free.
         Angles stay inside [lower, upper]. Returns the first solution within ``tol`` (m) and ``axis_tol``
         (1 - cos of the angle between the axes), else the best attempt with ``q=None``.
         """
@@ -79,17 +94,17 @@ class Chain:
         z_goal = None if z_axis is None else np.asarray(z_axis, float) / np.linalg.norm(z_axis)
         lo, hi = np.asarray(lower, float), np.asarray(upper, float)
         best = (np.inf, np.inf)
-        for seed in seeds:
+        for k, seed in enumerate(seeds):
             q = np.clip(np.asarray(seed, float), lo, hi)
             for _ in range(iters):
                 fr = self.frames(q)
                 tool = fr[-1]
                 e_p = p_goal - tool[:3, 3]
-                z = tool[:3, 2]
+                z = tool[:3, axis]
                 e_z = np.zeros(3) if z_goal is None else np.cross(z, z_goal)
                 ep, ez = float(np.linalg.norm(e_p)), 0.0 if z_goal is None else float(1.0 - z @ z_goal)
                 if ep < tol and ez < axis_tol:
-                    return Reach(q, ep, ez)
+                    return Reach(q, ep, ez, k)
                 jac = np.zeros((6, len(q)))
                 for i, f in enumerate(fr[:-1]):
                     w = f[:3, :3] @ self.joints[i].axis
@@ -103,7 +118,7 @@ class Chain:
                 q = np.clip(q + dq, lo, hi)
             fr = self.frames(q)
             ep = float(np.linalg.norm(p_goal - fr[-1][:3, 3]))
-            ez = 0.0 if z_goal is None else float(1.0 - fr[-1][:3, 2] @ z_goal)
+            ez = 0.0 if z_goal is None else float(1.0 - fr[-1][:3, axis] @ z_goal)
             if (ep, ez) < best:
                 best = (ep, ez)
         return Reach(None, best[0], best[1])
