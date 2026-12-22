@@ -70,6 +70,7 @@ class PickCellGeometry:
     out_lead: float = 1.0
     min_base_distance: float = 0.6
     sink_depth: float = 0.2
+    robot_mount: float | None = None  # pedestal height; None: the robot model's own
 
 
 def pick_cell(
@@ -137,9 +138,10 @@ def pick_cell(
             b.connect(outs[i - 1], role, mk.EXIT, mk.ENTRY)
     b.attach(mk.sink("sink", w, depth=g.sink_depth), mk.ENTRY, outs[-1], mk.EXIT)
 
+    mount = {} if g.robot_mount is None else {"mount_height": g.robot_mount}
     for i, station in enumerate(stations):
         rid = f"robot_{i + 1}"
-        b.add(mk.robot(rid, robot, reach=reach), Pose(station, g.arm_lane, 0.0, -math.pi / 2))
+        b.add(mk.robot(rid, robot, reach=reach, **mount), Pose(station, g.arm_lane, 0.0, -math.pi / 2))
         for feed in feeds:
             if _reaches(b, rid, feed):
                 b.connect(feed, rid)
@@ -153,7 +155,7 @@ def pick_cell(
         m = mk.conveyor(out, um(stop - start), w, speed=belt_speed, max_speed=max_belt_speed, fed=False)
         b.add(m, Pose((start + stop) / 2, -g.out_lane))
         b.attach(mk.sink(f"spare_sink_{i}", w, depth=g.sink_depth), mk.ENTRY, out, mk.EXIT)
-        spare = mk.robot(sid, robot, reach=reach)
+        spare = mk.robot(sid, robot, reach=reach, **mount)
         spare.standby, spare.covers = True, [f"robot_{i}"]
         b.add(spare, Pose(station, -g.arm_lane, 0.0, math.pi / 2))
         for feed in feeds:
