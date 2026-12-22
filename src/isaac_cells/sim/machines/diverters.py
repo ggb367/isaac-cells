@@ -33,6 +33,7 @@ class Diverter:
     route: str = "straight"
     pending: tuple[str, float] | None = None
     motions: dict[str, SurfaceMotion] = field(default_factory=dict)
+    held: bool = False  # an item waits on the junction for a stopped exit (set by the plant's interlock)
 
     @property
     def exits(self) -> list[str]:
@@ -62,9 +63,13 @@ class Diverter:
     def update(
         self, now: float, positions: np.ndarray | None = None, active: list[int] | None = None
     ) -> None:
-        """Apply a pending route change once its switch time has passed and the junction is clear."""
+        """Apply a pending route change once its switch time has passed and the junction is clear.
+
+        A held diverter switches with the item still on it: that item waits for a stopped exit, and the switch
+        sends it out the new one instead of stopping everything behind it.
+        """
         if self.pending and now >= self.pending[1] - 1e-9:
-            if positions is not None and self.occupied(positions, active or []):
+            if positions is not None and not self.held and self.occupied(positions, active or []):
                 return
             self.route, self.pending = self.pending[0], None
             self._apply()

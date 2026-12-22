@@ -95,6 +95,8 @@ class SimPlant:
                     self._commanded.setdefault(mid, w.diverters[mid].speed)
                 (self.interlocked.add if stop else self.interlocked.discard)(mid)
                 (_drive_belt if mid in w.belts else _drive_diverter)(self, mid)
+            if mid in w.diverters:
+                w.diverters[mid].held = stop  # lets a re-route take the waiting item out another exit
 
     def _exit_of(self, mid: str) -> tuple[str, str] | None:
         """The exit port items leave by and the machine after it (a diverter's routed exit)."""
@@ -234,16 +236,18 @@ class SimPlant:
 
 def top_face(
     position: np.ndarray, quat: np.ndarray, size: tuple[float, float, float]
-) -> tuple[tuple[float, float, float], float, float]:
-    """The centre of an item's most upward face, its height (size along that axis), and how level it is.
+) -> tuple[tuple[float, float, float], float, float, tuple[float, float, float]]:
+    """An item's most upward face: its centre, the item's size along it, how level it is, its outward normal.
 
     Level is 1 for a flat face; a tipped item in a pile shows any of its faces on top.
     """
     rot = quat_to_matrix(np.asarray(quat, float))
     up = int(np.argmax(np.abs(rot[2])))
     sign = 1.0 if rot[2, up] >= 0 else -1.0
-    c = np.asarray(position, float) + rot[:, up] * sign * size[up] / 2
-    return (float(c[0]), float(c[1]), float(c[2])), float(size[up]), float(abs(rot[2, up]))
+    n = rot[:, up] * sign
+    c = np.asarray(position, float) + n * size[up] / 2
+    normal = (float(n[0]), float(n[1]), float(n[2]))
+    return (float(c[0]), float(c[1]), float(c[2])), float(size[up]), float(abs(rot[2, up])), normal
 
 
 def _same(a: Any, b: Any) -> bool:
@@ -267,13 +271,15 @@ def _observe_robot(plant: SimPlant, spec: MachineSpec) -> Observation:
             if np.hypot(*(pos[slot, :2] - base)) <= reach:
                 rec = w.pool.records[slot]
                 assert rec is not None
-                top, height, flat = top_face(pos[slot], quat[slot], rec.spec.size_m)
+                top, height, flat, normal = top_face(pos[slot], quat[slot], rec.spec.size_m)
                 items[rec.item_id] = {
                     "position": tuple(float(v) for v in pos[slot]),
                     "size": rec.spec.size_m,
                     "top": top,
                     "height": height,
                     "flat": flat,
+                    "normal": normal,
+                    "orientation": tuple(float(v) for v in quat[slot]),
                 }
     return {
         "q": r.joint_positions(),
