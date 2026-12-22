@@ -91,13 +91,16 @@ class LocalPickPlace(ScriptedPickPlace):
     """Robots pick what reaches them, from local observations: the plant's own pick-and-place logic.
 
     Each idle robot takes the unclaimed item on its pick belts with the least belt left inside its reach
-    (and at least ``min_window`` m), or else the highest item with a level, uncovered top in a bin it picks
-    from (the top of the pile), and places it on its output belt. A setpoint ``{"active": False}`` (a
-    replanner taking the robot out) stops new picks. Executed by ``ScriptedPickPlace``.
+    (at least ``min_window`` m, and at least ``min_window_s`` of belt travel: the time an arm takes to get
+    there and grip, so it does not chase an item out of reach), or else the highest item with a level,
+    uncovered top in a bin it picks from (the top of the pile), and places it on its output belt. A
+    setpoint ``{"active": False}`` (a replanner taking the robot out) stops new picks.
+    Executed by ``ScriptedPickPlace``.
     """
 
     reach_margin: float = 0.85
     min_window: float = 0.3
+    min_window_s: float = 3.0  # UR20 in Isaac: approach + descend take up to about 3.6 s (90th percentile)
     min_flat: float = 0.7  # bins: the cup tilts to meet a face up to about 45 degrees from level
     wall_clearance: float = 0.15  # bins: tool height above the wall top moving in and out
     wrist: float = 0.3  # bins: wrist centre above the item top while gripping, for the 3D reach check
@@ -177,8 +180,13 @@ class LocalPickPlace(ScriptedPickPlace):
         return None if best is None else best[1]
 
     def _judge(
-        self, robot: MachineSpec, iid: int, it: Mapping[str, Any], items: Mapping[int, Mapping[str, Any]],
-        layout: LayoutSpec, taken: set[int],
+        self,
+        robot: MachineSpec,
+        iid: int,
+        it: Mapping[str, Any],
+        items: Mapping[int, Mapping[str, Any]],
+        layout: LayoutSpec,
+        taken: set[int],
     ) -> tuple[str | None, tuple[int, float] | None]:
         """Why this robot would not pick an item now (None: it may), and the item's urgency key."""
         arm = self.arms.get(robot.machine_id)
@@ -217,8 +225,10 @@ class LocalPickPlace(ScriptedPickPlace):
         spec = layout.machine(robot)
         items: Mapping[int, Mapping[str, Any]] = obs.get("items", {})
         taken = {c for r, c in self._claims.items() if r != robot}
-        return {int(i): self._judge(spec, int(i), it, items, layout, taken)[0] or "pickable"
-                for i, it in items.items()}
+        return {
+            int(i): self._judge(spec, int(i), it, items, layout, taken)[0] or "pickable"
+            for i, it in items.items()
+        }
 
     def _key(self, robot: MachineSpec, it: Mapping[str, Any], layout: LayoutSpec) -> tuple[int, float] | None:
         """How urgent an item is for this robot, or None if it cannot pick it (smaller first).
@@ -228,7 +238,9 @@ class LocalPickPlace(ScriptedPickPlace):
         """
         left = self._left(robot, it, layout)
         if left is not None:
-            return (0, left) if left >= self.min_window else None
+            belt = self._belt_of(robot, it, layout)
+            speed = abs(float(belt.params.get("speed", 0.0))) if belt is not None else 0.0
+            return (0, left) if left >= max(self.min_window, speed * self.min_window_s) else None
         if self._bin_of(robot, it, layout) is None or float(it.get("flat", 1.0)) < self.min_flat:
             return None
         top = item_top(it)

@@ -124,6 +124,12 @@ def test_explain_gives_the_reason_the_choice_skipped_each_item():
     }
     picker._claims["c0_robot_2"] = 1
     why = picker.explain(robot.machine_id, {"items": items}, layout)
-    assert why == {1: "taken", 2: "tilted", 3: "covered", 4: "pickable", 5: "outside_reach",
-                   6: "not_on_pick_machine"}
+    assert why == {
+        1: "taken",
+        2: "tilted",
+        3: "covered",
+        4: "pickable",
+        5: "outside_reach",
+        6: "not_on_pick_machine",
+    }
     assert picker._choose(robot, items, layout) == 4
