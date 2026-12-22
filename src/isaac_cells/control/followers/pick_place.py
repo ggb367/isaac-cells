@@ -15,12 +15,13 @@ orientation) and ``gripper`` (bool).
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
+from isaac_cells.registry import Registry
 from isaac_cells.spatial import quat_from_axis_angle, quat_from_yaw, quat_mul, quat_to_matrix
 
 from ..interface import Action, ControlContext, ControllerSpec, Observation
@@ -154,6 +155,30 @@ def _align(normal: np.ndarray) -> np.ndarray | None:
     return quat_from_axis_angle(axis / sin, float(np.arctan2(sin, normal[2])))
 
 
+def _within_turns(a: float, lo: float, hi: float) -> float:
+    """``a`` moved by whole turns into [lo, hi] (the base joint's range as angles), clipped if it cannot."""
+    if np.isfinite(lo) and a < lo:
+        a += 2 * np.pi * np.ceil((lo - a) / (2 * np.pi))
+    if np.isfinite(hi) and a > hi:
+        a -= 2 * np.pi * np.ceil((a - hi) / (2 * np.pi))
+    return float(np.clip(a, lo, hi))
+
+
+def _turn_via_home(a0: float, a1: float, home: float, lo: float, hi: float) -> float:
+    """The goal angle within half a turn of home: the swing passes the home side (no wind-up)."""
+    return _within_turns(a1 + 2 * np.pi * round((home - a1) / (2 * np.pi)), lo, hi)
+
+
+def _turn_shortest(a0: float, a1: float, home: float, lo: float, hi: float) -> float:
+    """The goal angle nearest the current one, unless that is past the base joint's limits."""
+    return _within_turns(a1 + 2 * np.pi * round((a0 - a1) / (2 * np.pi)), lo, hi)
+
+
+TURNS: Registry[Callable[[float, float, float, float, float], float]] = Registry("base turn rule")
+TURNS.add("via_home", _turn_via_home)
+TURNS.add("shortest", _turn_shortest)
+
+
 def _polar(p: np.ndarray, base: np.ndarray) -> tuple[float, float, float]:
     dx, dy = p[0] - base[0], p[1] - base[1]
     return float(np.hypot(dx, dy)), float(np.arctan2(dy, dx)), float(p[2])
@@ -165,6 +190,8 @@ class _Arm:
 
     home: np.ndarray | None = None
     base: np.ndarray | None = None
+    mount: tuple[float, float] | None = None  # the pedestal's top height and half diagonal (m)
+    base_q: tuple[float, float, float] | None = None  # base joint at home, and its lower and upper limits
     angle: float | None = None
     home_angle: float | None = None
     low_z: float = 0.0
@@ -193,6 +220,8 @@ class _Arm:
     offset: float = 0.0  # tool distance from the face along its normal while gripping
     best: float = np.inf  # closest the tool has come to its approach goal, and since when
     best_since: float = 0.0
+    pick_from: np.ndarray | None = None  # where the held item was gripped, to put it back
+    returning: bool = False  # carrying the item back: it could not be lifted clear or carried on
 
 
 @dataclass
@@ -208,7 +237,9 @@ class ScriptedPickPlace:
     ``clearance``: free radius (m) around the place point before lowering. ``timeout``: seconds a grip or
     release may take before the assignment is dropped (``approach_timeout``: seconds an approach may go
     without getting closer). ``stall_time``: seconds the tool may stop descending
-    while lowering before it releases.
+    while lowering before it releases. ``turn``: which way the base swings, a key of ``TURNS``.
+    ``carry_timeout``: seconds a carry may make no headway before the item is put back where it was gripped.
+    A held item is carried above the robot's pedestal (observation ``mount``) when its path crosses it.
     """
 
     hover: float = 0.15
@@ -231,6 +262,8 @@ class ScriptedPickPlace:
     approach_timeout: float = 6.0
     standoff: float = 0.08  # come straight down to this far off the face, then in along its normal
     stall_time: float = 0.3
+    turn: str = "via_home"  # base swing direction, a key of TURNS
+    carry_timeout: float = 6.0  # seconds a carry may make no headway before the item is put back
     period: float = 1.0 / 60.0
     arms: dict[str, _Arm] = field(default_factory=dict)
     _last_time: float | None = None
@@ -279,7 +312,7 @@ class ScriptedPickPlace:
         # start from where the target is (other phases set it directly), unwrapped next to the last angle so
         # the swing stays within half a turn of home (no joint wind-up)
         a0 += 2 * np.pi * round((arm.angle - a0) / (2 * np.pi))
-        a1 += 2 * np.pi * round((arm.home_angle - a1) / (2 * np.pi))
+        a1 = TURNS[self.turn](a0, a1, arm.home_angle, *self._turn_range(arm))
         da = a1 - a0
         d = np.array([r1 - r0, da * max(r0, r1, 0.3), z1 - z0])
         dist = float(np.linalg.norm(d))
@@ -290,6 +323,29 @@ class ScriptedPickPlace:
         arm.angle = a0 + da * f
         r, a, z = r0 + (r1 - r0) * f, a0 + da * f, z0 + (z1 - z0) * f
         arm.target = np.array([arm.base[0] + r * np.cos(a), arm.base[1] + r * np.sin(a), z])
+
+    def _turn_range(self, arm: _Arm) -> tuple[float, float]:
+        """The base's reachable angles about its axis, from its joint limits (0.1 rad inside them)."""
+        if arm.base_q is None or arm.home_angle is None:
+            return -np.inf, np.inf
+        q0, lo, hi = arm.base_q
+        return arm.home_angle + lo - q0 + 0.1, arm.home_angle + hi - q0 - 0.1
+
+    def _stalled(self, arm: _Arm, dist: float, now: float) -> bool:
+        """Whether the tool has come no closer to its goal (by 1 cm) for ``carry_timeout`` seconds."""
+        if dist < arm.best - 0.01:
+            arm.best, arm.best_since = dist, now
+        return now - arm.best_since > self.carry_timeout
+
+    def _put_back(self, arm: _Arm, now: float) -> None:
+        """Carry the held item back to where it was gripped and set it down there."""
+        if arm.pick_from is None or arm.held_size is None:
+            arm.aborts += 1
+            self._enter(arm, RETREAT, now)
+            return
+        arm.returning = True
+        arm.place = arm.pick_from + np.array([0.0, 0.0, 0.01])
+        self._enter(arm, OVER, now)
 
     def _enter(self, arm: _Arm, phase: str, now: float) -> None:
         arm.phase, arm.since = phase, now
@@ -305,6 +361,10 @@ class ScriptedPickPlace:
             arm.home, arm.orientation, arm.target = tool.copy(), tuple(o["tool_orientation"]), tool.copy()
             if o.get("base_position") is not None:
                 arm.base = np.asarray(o["base_position"], float)
+            if o.get("q") is not None and o.get("q_lower") is not None and o.get("q_upper") is not None:
+                arm.base_q = (float(o["q"][0]), float(o["q_lower"][0]), float(o["q_upper"][0]))
+            if o.get("mount") is not None:
+                arm.mount = (float(o["mount"][0]), float(o["mount"][1]))
         assert arm.home is not None and arm.target is not None
         items: Mapping[int, Mapping[str, Any]] = o.get("items", {})
         self._track(arm, items, now)
@@ -367,6 +427,7 @@ class ScriptedPickPlace:
                 self._enter(arm, RETREAT, now)
             elif holding == arm.item:
                 arm.picks += 1
+                arm.pick_from, arm.returning = top.copy(), False
                 arm.belt_v = v.copy()
                 arm.prev_pos = {}
                 assert arm.place is not None
@@ -396,7 +457,12 @@ class ScriptedPickPlace:
             if tool[2] > arm.low_z + 0.002:
                 arm.low_z, arm.low_since = float(tool[2]), now
             # risen, or risen as far as it can
-            if tool[2] >= goal[2] - 0.05 or now - arm.low_since > self.stall_time:
+            risen = tool[2] >= goal[2] - 0.05
+            walls = arm.transit + float(arm.held_size[2]) if arm.held_size is not None else 0.0
+            stuck = not risen and now - arm.low_since > self.stall_time
+            if stuck and arm.transit > 0 and tool[2] < walls - 0.05:
+                self._put_back(arm, now)  # stuck below the walls: it cannot leave the bin
+            elif risen or now - arm.low_since > self.stall_time:
                 assert arm.place is not None  # never carry lower than over the place belt
                 arm.lift_z = max(min(arm.lift_z, float(tool[2])), float(arm.place[2]) + self.hover)
                 self._enter(arm, MOVE, now)
@@ -411,6 +477,10 @@ class ScriptedPickPlace:
             self._go_clear(arm, tool, path, req, dt, now)
             if np.linalg.norm((path[-1] - tool)[:2]) <= self.tolerance * 2 and self._clear(arm, items, tool):
                 self._enter(arm, OVER, now)
+            elif self._stalled(arm, float(np.linalg.norm((path[-1] - tool)[:2])), now) and self._clear(
+                arm, items, tool
+            ):
+                self._put_back(arm, now)  # it makes no headway with a clear place spot: give the item up
         elif arm.phase == OVER:
             assert arm.place is not None
             others = {k: x for k, x in items.items() if k != arm.item}
@@ -421,6 +491,12 @@ class ScriptedPickPlace:
             if np.linalg.norm((goal - tool)[:2]) <= self.tolerance * 2 and tool[2] >= req - 0.05:
                 arm.low_z, arm.low_since = float(tool[2]), now
                 self._enter(arm, LOWER, now)
+            elif self._stalled(arm, float(np.linalg.norm(goal - tool)), now):
+                if arm.returning:  # cannot even get back: let go where it is
+                    arm.aborts += 1
+                    self._enter(arm, RETREAT, now)
+                else:
+                    self._put_back(arm, now)
         elif arm.phase == LOWER:  # set the item down on the belt (press into it), let go once it rests
             assert arm.place is not None
             down = arm.place - np.array([0.0, 0.0, self.place_press])
@@ -433,14 +509,16 @@ class ScriptedPickPlace:
         elif arm.phase == RELEASE:
             grip = False
             if holding is None and now - arm.since >= self.settle:  # hold still while the item settles
-                if arm.item is not None:
+                if arm.returning:
+                    arm.aborts += 1  # put back where it came from: a failed pick
+                elif arm.item is not None:
                     arm.placed.add(arm.item)
                 self._enter(arm, RETREAT, now)
         elif arm.phase == RETREAT:
             goal = np.array([tool[0], tool[1], arm.home[2]])
             self._go(arm, goal, dt)
             if (near and abs(tool[2] - arm.home[2]) < 0.05) or now - arm.since > self.timeout:
-                arm.item, arm.place = None, None
+                arm.item, arm.place, arm.returning = None, None, False
                 self._enter(arm, IDLE, now)
         if holding is None and arm.phase in (LIFT, MOVE, OVER, LOWER):  # dropped on the way
             arm.aborts += 1
@@ -492,7 +570,7 @@ class ScriptedPickPlace:
                 elif arm.angle is not None:
                     a0 += 2 * np.pi * round((arm.angle - a0) / (2 * np.pi))
                 ref = arm.home_angle if arm.home_angle is not None else a0
-                a1 += 2 * np.pi * round((ref - a1) / (2 * np.pi))
+                a1 = TURNS[self.turn](a0, a1, ref, *self._turn_range(arm))
                 for f in np.linspace(0, 1, 13)[1:]:
                     r, a = r0 + (r1 - r0) * f, a0 + (a1 - a0) * f
                     pts.append(arm.base[:2] + r * np.array([np.cos(a), np.sin(a)]))
@@ -536,7 +614,13 @@ class ScriptedPickPlace:
     ) -> float:
         size = arm.held_size if arm.held_size is not None else np.zeros(3)
         radius = float(np.hypot(size[0], size[1])) / 2 + 0.05  # held off-centre by up to a few cm
-        return self._req(self._samples(arm, tool, waypoints), radius, float(np.max(size)), items, arm.vel)
+        pts = self._samples(arm, tool, waypoints)
+        req = self._req(pts, radius, float(np.max(size)), items, arm.vel)
+        if arm.mount is not None and arm.base is not None and arm.held_size is not None:
+            top, half = arm.mount  # the held item swings over the robot's own pedestal: carry it above
+            if float(np.min(np.hypot(*(pts - arm.base[:2]).T))) < half + radius:
+                req = max(req, top + float(np.max(size)) + self.margin)
+        return req
 
     def _tool_req(
         self, arm: _Arm, tool: np.ndarray, waypoints: list[np.ndarray], items: Mapping[int, Mapping[str, Any]]

@@ -257,6 +257,17 @@ def _same(a: Any, b: Any) -> bool:
         return a == b
 
 
+def _mount(spec: MachineSpec) -> tuple[float, float]:
+    """The pedestal's top height and half diagonal, for carrying items clear of it."""
+    from isaac_cells.robots import ROBOTS
+
+    default = ROBOTS[spec.asset].mount_height if spec.asset in ROBOTS else 0.0
+    height = float(spec.params.get("mount_height", default))
+    fp = spec.footprint
+    half = float(np.hypot(fp.length, fp.width)) / 2 if fp else 0.0
+    return spec.pose.z + height, half
+
+
 @OBSERVERS.register("robot")
 def _observe_robot(plant: SimPlant, spec: MachineSpec) -> Observation:
     w = plant.world
@@ -283,9 +294,12 @@ def _observe_robot(plant: SimPlant, spec: MachineSpec) -> Observation:
                 }
     return {
         "q": r.joint_positions(),
+        "q_lower": r.joint_limits()[0],
+        "q_upper": r.joint_limits()[1],
         "qd": r.joint_velocities(),
         "tool_position": tool.position,
         "base_position": (spec.pose.x, spec.pose.y, spec.pose.z),
+        "mount": _mount(spec),
         "tool_orientation": tool.orientation,
         "gripper": bool(r.gripper.closed) if r.gripper else False,
         "holding": plant.item_id(r.gripper.holding) if r.gripper else None,
