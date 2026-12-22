@@ -178,7 +178,7 @@ class PileCellGeometry:
     bin_length: float = 2.4
     bin_width: float = 1.6
     robot_gap: float = 0.45  # bin wall to robot base centre
-    robot_mount: float = 1.0  # pedestal height: the arm reaches down into the bin from above its walls
+    robot_mount: float = 1.4  # pedestal height: the arm reaches down into the bin from above its walls
     out_lane: float = 1.0928  # robot base to its output belt's centreline
     sink_depth: float = 0.2
 
@@ -209,7 +209,8 @@ def pile_cell(
         mk.conveyor("link", g.link_length, w, speed=belt_speed, max_speed=max_belt_speed),
         Pose(g.link_length / 2),
     )
-    b.attach(mk.bin_("bin", g.bin_length, g.bin_width, capacity=capacity), mk.ENTRY, "link", mk.EXIT)
+    pile_bin = mk.bin_("bin", g.bin_length, g.bin_width, capacity=capacity, entry_width=w)
+    b.attach(pile_bin, mk.ENTRY, "link", mk.EXIT)
     x0 = g.link_length
     sides = [1.0 if i % 2 == 0 else -1.0 for i in range(n_robots)]
     for side, tag in ((1.0, "left"), (-1.0, "right")):

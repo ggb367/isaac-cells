@@ -32,6 +32,8 @@ def drop(
     *,
     falling: np.ndarray | None = None,
     max_base: float = np.inf,
+    edge_base: float = np.inf,
+    slope: float = 1.0,
     spread: float = 0.35,
     clearance: float = 0.1,
     max_tilt: float = 0.6,
@@ -40,12 +42,14 @@ def drop(
 ) -> Drop | None:
     """A start pose for an item of ``size`` over a pile of items given as ``tops`` rows, or None.
 
-    Each row is an item at rest: x, y, top z (area frame) and half diagonal. The new item starts
-    ``clearance`` above every resting item it could touch, at a spot drawn around the centre with standard
-    deviation ``spread`` (m), kept within ``bounds`` (half length, half width of the area) so the whole item
-    fits. Spots under a ``falling`` item (rows as in ``tops``) are skipped, so a drop never lands on one still
-    in the air, and so are spots where the pile right under it is already ``max_base`` high; each skip widens
-    the spread, so a full middle fills the sides. After ``tries`` skips it returns None and the caller waits.
+    Each row is an item at rest: x, y, top z (area frame) and half diagonal. The new item starts ``clearance``
+    above every resting item it could touch, at a spot drawn around the centre with standard deviation
+    ``spread`` (m), kept within ``bounds`` (half length, half width of the area) so the whole item fits. Spots
+    under a ``falling`` item (rows as in ``tops``) are skipped, so a drop never lands on one still in the air,
+    and so are spots where the pile right under it is already ``max_base`` high, or, near the edge of
+    ``bounds``, higher than ``edge_base`` plus ``slope`` times the distance to the edge (so the pile stays
+    below the walls there); each skip widens the spread, so a full middle fills the sides. After ``tries``
+    skips it returns None and the caller waits.
     """
     radius = math.hypot(*size) / 2  # the item's half diagonal, at any orientation
     for k in range(tries):
@@ -68,7 +72,11 @@ def drop(
             below = (dist <= 0.75 * math.hypot(size[0], size[1]) / 2) | (dist <= 0.75 * tops[:, 3])
             if below.any():
                 under = float(tops[below, 2].max())
-        if under > max_base:
+        limit = max_base
+        if bounds is not None:  # lower near the walls: the pile slopes down to ``edge_base`` at the edge
+            edge = min(bounds[0] - abs(x), bounds[1] - abs(y))
+            limit = min(limit, edge_base + slope * max(edge, 0.0))
+        if under > limit:
             continue
         z = base + clearance + radius
         return Drop(x, y, z, float(rng.uniform(-math.pi, math.pi)), float(rng.uniform(-max_tilt, max_tilt)))

@@ -132,6 +132,9 @@ class World:
             active = [s for s in active if s not in removed]
             for slot in removed:
                 self.fault_drops.pop(slot, None)
+        for slot, (rid, _) in list(self.fault_drops.items()):  # off every machine, the drop's clock waits
+            if slot in active and not self._over_machine(positions[slot]):
+                self.fault_drops[slot] = (rid, now)
         for slot in [s for s in active if positions[s, 2] < self.cfg.lost_below_z]:
             record = self.pool.despawn(slot)
             if record is not None:
@@ -140,8 +143,9 @@ class World:
         for source in self.sources.values():
             source.update(now, dt, positions, active)
             active = self.pool.active()
+        keep_out = self._arm_points() if self.dumps else None
         for dump in self.dumps.values():
-            dump.update(now, self.pool.positions(), active)
+            dump.update(now, self.pool.positions(), active, keep_out)
             active = self.pool.active()
         if self.bins:
             pos = self.pool.positions()[active] if active else np.zeros((0, 3))
@@ -150,8 +154,28 @@ class World:
                 b.update(pos, sizes)
 
     def record_fault_drop(self, slot: int, robot_id: str) -> None:
-        """Note that a robot fault released the item in ``slot``; a fall soon after has that cause."""
+        """Note that a robot fault released the item in ``slot``; a fall soon after has that cause.
+
+        "Soon" counts from when it comes to rest over a machine: a drop onto a rail or between belts is the
+        fault's loss however long the item takes to slide off.
+        """
         self.fault_drops[slot] = (robot_id, self.time)
+
+    def _over_machine(self, position: np.ndarray) -> bool:
+        """Whether a point is over a machine's footprint (a belt, a bin), not a gap or a rail beside one."""
+        x, y = float(position[0]), float(position[1])
+        return self.layout.nearest_machine(x, y, max_distance=0.0) is not None
+
+    def _arm_points(self) -> np.ndarray:
+        """Points along every robot arm, from its mount top to its tool (dumps keep clear of them)."""
+        pts = []
+        for r in self.robots.values():
+            tool = np.asarray(r.tool_pose().position, float)
+            base = np.array(
+                [r.spec.pose.x, r.spec.pose.y, float(r.spec.params.get("mount_height", r.model.mount_height))]
+            )
+            pts += [base + (tool - base) * k for k in (0.25, 0.5, 0.75, 1.0)]
+        return np.array(pts, float).reshape(-1, 3)
 
     def _loss(self, record: ItemRecord, slot: int, now: float, position: np.ndarray) -> Loss:
         dropped = self.fault_drops.pop(slot, None)

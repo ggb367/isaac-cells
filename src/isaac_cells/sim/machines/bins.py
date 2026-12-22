@@ -1,9 +1,9 @@
 """Bins: a static floor and walls that hold a pile (``layout.machines.bin_``).
 
-The floor sits ``depth`` below the belt top. The entry wall (upstream end) stops at the belt top, so items
-leave the feeding belt over it and fall in; the side walls rise ``wall_height`` above the belt top, low enough
-for arms to reach over, and the far end wall ``end_wall_height``. Nothing moves: items leave only when robots
-pick them.
+The floor sits ``depth`` below the belt top. The entry wall (upstream end) has an opening the feeding belt's
+width (``entry_width``) at the belt top, so items leave the belt over it and fall in; the side walls rise
+``wall_height`` above the belt top (above the robot mounts beside it, so nothing comes to rest on them),
+and the far end wall ``end_wall_height``. Nothing moves: items leave only when robots pick them.
 """
 
 from __future__ import annotations
@@ -77,7 +77,7 @@ def build_bin(stage: Usd.Stage, spec: MachineSpec, path: str, cfg: SimConfig) ->
     top = float(spec.params.get("top_z", cfg.belt_top_z))
     length, width = float(spec.params["length"]), float(spec.params["width"])
     floor = top - float(spec.params.get("depth", 0.3))
-    wall_top = top + float(spec.params.get("wall_height", 0.4))
+    wall_top = top + float(spec.params["wall_height"])
     material = physics_material(stage, "bin", (0.5, 0.4))
     UsdGeom.Xform.Define(stage, path)
     p = spec.pose
@@ -98,8 +98,16 @@ def build_bin(stage: Usd.Stage, spec: MachineSpec, path: str, cfg: SimConfig) ->
     box("wall_right", 0.0, -side, floor, wall_top, length + 2 * WALL, WALL)
     end = length / 2 + WALL / 2
     fed = bool(spec.ports_of("entry"))
-    box("wall_entry", -end, 0.0, floor, top if fed else wall_top, WALL, width)
-    end_top = top + float(spec.params.get("end_wall_height", 0.8))  # arms reach over the sides, not the end
+    if fed:  # an opening the feeding belt's width at the belt top; full walls either side of it
+        opening = min(float(spec.params.get("entry_width", 0.9)), width)
+        cheek = (width - opening) / 2
+        box("wall_entry", -end, 0.0, floor, top, WALL, opening)
+        if cheek > 0:
+            for k, sgn in (("left", 1.0), ("right", -1.0)):
+                box(f"wall_entry_{k}", -end, sgn * (opening + cheek) / 2, floor, wall_top, WALL, cheek)
+    else:
+        box("wall_entry", -end, 0.0, floor, wall_top, WALL, width)
+    end_top = top + float(spec.params["end_wall_height"])  # arms reach over the sides, not the end
     box("wall_end", end, 0.0, floor, end_top, WALL, width)
     return Bin(
         spec, floor, top, wall_top=wall_top, pile_top=floor + float(spec.params.get("pile_height", 0.6))

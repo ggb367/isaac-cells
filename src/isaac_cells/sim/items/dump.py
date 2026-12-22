@@ -16,9 +16,14 @@ class Dump:
     """Drops ``count`` items from ``sampler`` into ``bin`` from time ``at``, at most one every ``interval`` s.
 
     Each starts clear above the resting pile, with a random yaw and tilt, and falls; a spot under an item
-    still falling (faster than ``rest_speed``) is skipped, and the dump waits while no spot is clear. An item
-    whose variant has no free pool slot is skipped (counted in ``failed_no_slot``). The dump pauses while the
-    pile is at the bin's ``pile_height`` everywhere it tries (``waits`` counts the waits of either kind).
+    still falling (faster than ``rest_speed``) is skipped, and the dump waits while no spot is clear. Drops
+    land at least ``entry_margin`` from a fed bin's entry end, so the pile does not spill back onto the
+    feeding belt, and by the walls the pile stays ``wall_clearance`` below their top, rising ``slope`` m per m
+    inward, so nothing perches on them. Spots within ``arm_clearance`` of a ``keep_out`` point (along each
+    robot arm) are skipped too, so nothing drops onto an arm working in the bin.
+    An item whose variant has no free pool slot is skipped (counted in ``failed_no_slot``). The dump pauses
+    while the pile is at the bin's ``pile_height`` everywhere it tries (``waits`` counts the waits of either
+    kind).
     """
 
     def __init__(
@@ -32,10 +37,16 @@ class Dump:
         at: float = 0.0,
         interval: float = 0.15,
         rest_speed: float = 0.2,
+        entry_margin: float = 0.5,
+        wall_clearance: float = 0.3,
+        slope: float = 0.5,
+        arm_clearance: float = 0.35,
         seed: int = 0,
     ) -> None:
         self.name, self.bin, self.pool, self.sampler = name, bin_, pool, sampler
         self.count, self.at, self.interval, self.rest_speed = count, at, interval, rest_speed
+        self.entry_margin = entry_margin if bin_.spec.ports_of("entry") else 0.0
+        self.wall_clearance, self.slope, self.arm_clearance = wall_clearance, slope, arm_clearance
         self._rng = np.random.default_rng(seed)
         self._next = at
         self._item = None
@@ -49,15 +60,17 @@ class Dump:
         """Whether every item has been dropped."""
         return self.spawned + self.failed_no_slot >= self.count
 
-    def update(self, now: float, positions: np.ndarray, active: list[int]) -> None:
-        """Drop the next item if one is due and a spot is clear."""
+    def update(
+        self, now: float, positions: np.ndarray, active: list[int], keep_out: np.ndarray | None = None
+    ) -> None:
+        """Drop the next item if one is due and a spot is clear (``keep_out``: (n, 3) points on arms)."""
         last, self._last = self._last, (now, positions.copy())
         if self.done or now < self._next:
             return
         if self._item is None:
             self._item = self.sampler.sample()
         item = self._item
-        frame = self.bin.spec.pose
+        frame = self.bin.spec.pose @ Pose(self.entry_margin / 2, 0.0)  # the area clear of the entry end
         inv = frame.inverse()
         rows = np.zeros((0, 4))
         moving = np.zeros(0, bool)
@@ -74,10 +87,29 @@ class Dump:
                 moving = speed > self.rest_speed
             else:
                 moving = np.ones(len(active), bool)
-        bounds = (float(self.bin.spec.params["length"]) / 2, float(self.bin.spec.params["width"]) / 2)
+        if keep_out is not None and len(keep_out):
+            c, s = np.cos(inv.yaw), np.sin(inv.yaw)
+            kx = c * keep_out[:, 0] - s * keep_out[:, 1] + inv.x
+            ky = s * keep_out[:, 0] + c * keep_out[:, 1] + inv.y
+            arms = np.column_stack(
+                [kx, ky, keep_out[:, 2] - self.bin.floor_z, np.full(len(kx), self.arm_clearance)]
+            )
+            rows, moving = np.vstack([rows, arms]), np.concatenate([moving, np.ones(len(kx), bool)])
+        bounds = (
+            (float(self.bin.spec.params["length"]) - self.entry_margin) / 2,
+            float(self.bin.spec.params["width"]) / 2,
+        )
         pile_top = self.bin.pile_top - self.bin.floor_z
+        edge = self.bin.wall_top - self.bin.floor_z - self.wall_clearance
         d = drop(
-            item.size_m, rows[~moving], self._rng, falling=rows[moving], bounds=bounds, max_base=pile_top
+            item.size_m,
+            rows[~moving],
+            self._rng,
+            falling=rows[moving],
+            bounds=bounds,
+            max_base=pile_top,
+            edge_base=edge,
+            slope=self.slope,
         )
         if d is None:
             self.waits += 1

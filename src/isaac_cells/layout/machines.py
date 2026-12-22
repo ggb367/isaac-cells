@@ -142,7 +142,7 @@ def bin_(
     width: float,
     *,
     depth: float = 0.3,
-    wall_height: float = 0.4,
+    wall_height: float = 0.8,
     pile_height: float = 0.6,
     end_wall_height: float = 0.8,
     capacity: int = 150,
@@ -153,11 +153,10 @@ def bin_(
     """A walled bin that holds a pile; robots pick from it by reach.
 
     Its floor is ``depth`` below the belt top, and its side walls rise ``wall_height`` above the belt top and
-    its far end wall ``end_wall_height``; the entry wall (at the upstream, -x end, if ``fed``) stops at the
-    belt top so items slide in off the belt that feeds it. Low side walls keep a pile in while arms reach over
-    them; the pile itself heaps up to
-    ``pile_height`` above the floor. ``capacity`` is the most items it holds; a full bin blocks the belt
-    feeding it.
+    its far end wall ``end_wall_height``; the entry wall (at the upstream, -x end, if ``fed``) has an opening
+    at the belt top (``entry_width`` param, default 0.9 m) so items slide in off the belt that feeds it. Side
+    walls low enough for arms to reach over keep a pile in; the pile heaps up to ``pile_height`` above the
+    floor. ``capacity`` is the most items it holds; a full bin blocks the belt feeding it.
     """
     ports = [PortSpec(ENTRY, "entry", Pose(-length / 2, 0.0))] if fed else []
     return MachineSpec(
