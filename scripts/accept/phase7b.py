@@ -399,7 +399,7 @@ def main() -> int:
         "buffer": lambda: buffer(30.0),
         "spare": lambda: spare(60.0 if q else 120.0),
         "replanning": replanning,
-        "preset": lambda: preset(2, 60.0, 15.0) if q else preset(8, 600.0, 60.0),
+        "preset": lambda: preset(2, 150.0, 15.0) if q else preset(8, 600.0, 60.0),
         "determinism": lambda: determinism(30.0 if q else 60.0),
     }
     ok = True
