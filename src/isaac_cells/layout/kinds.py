@@ -32,5 +32,7 @@ KINDS.add("buffer", KindRule(entry_ports=(1, 1), exit_ports=(1, 1)))
 KINDS.add("diverter", KindRule(entry_ports=(1, 1), exit_ports=(2, None)))
 KINDS.add("source", KindRule(exit_ports=(1, None)))
 KINDS.add("sink", KindRule(entry_ports=(1, None)))
+# A bin holds a pile: items fall in through its entry (or are dumped in) and leave only when robots pick them.
+KINDS.add("bin", KindRule(entry_ports=(0, 1), min_out=1))
 KINDS.add("robot", KindRule(min_in=1, min_out=1, by_reach=True))
 KINDS.add("sensor", KindRule())

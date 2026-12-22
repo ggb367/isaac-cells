@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from isaacsim.core.experimental.prims import RigidPrim
-from pxr import PhysxSchema, Usd, UsdGeom, UsdPhysics, UsdShade
+from pxr import Gf, PhysxSchema, Usd, UsdGeom, UsdPhysics, UsdShade
 
 from isaac_cells.items.catalog import CATALOG
 from isaac_cells.items.spec import ItemSpec
@@ -31,6 +31,13 @@ class ItemRecord:
     spec: ItemSpec
     source: str
     spawned_at: float
+
+
+MATERIAL_COLORS = {
+    "cardboard": (0.62, 0.45, 0.28),
+    "kraft": (0.76, 0.6, 0.4),
+    "polyethylene": (0.85, 0.85, 0.9),
+}
 
 
 class ItemPool:
@@ -84,6 +91,9 @@ class ItemPool:
         UsdGeom.Imageable(collider).CreatePurposeAttr(
             UsdGeom.Tokens.guide if variant.mesh and self.cfg.item_visuals else UsdGeom.Tokens.default_
         )
+        if not variant.mesh:  # a plain box shows its material's colour
+            rgb = MATERIAL_COLORS.get(variant.material or "", MATERIAL_COLORS["cardboard"])
+            UsdGeom.Gprim(collider).CreateDisplayColorAttr([Gf.Vec3f(*rgb)])
         if variant.mesh and self.cfg.item_visuals and variant.mesh_size:
             visual = UsdGeom.Xform.Define(stage, f"{path}/visual").GetPrim()
             # mesh units -> metres, then stretched to the collider size
@@ -140,8 +150,13 @@ class ItemPool:
         """Slots holding an item."""
         return [i for i, r in enumerate(self.records) if r is not None]
 
-    def spawn(self, spec: ItemSpec, pose: Pose, source: str, now: float) -> ItemRecord | None:
-        """Place an item of ``spec.variant`` at ``pose`` (centre, yaw); None if no slot of it is free."""
+    def spawn(
+        self, spec: ItemSpec, pose: Pose, source: str, now: float, tilt: float = 0.0
+    ) -> ItemRecord | None:
+        """Place an item of ``spec.variant`` at ``pose`` (centre, yaw); None if no slot of it is free.
+
+        ``tilt`` tips it about its own x axis (rad), for items dropped onto a pile.
+        """
         slot = next(
             (
                 i
@@ -152,7 +167,7 @@ class ItemPool:
         )
         if slot is None:
             return None
-        self._teleport(slot, pose)
+        self._teleport(slot, pose, tilt)
         self.view.set_masses([spec.mass_kg], indices=[slot])
         record = ItemRecord(self._next_id, spec, source, now)
         self._next_id += 1
@@ -168,12 +183,16 @@ class ItemPool:
         self._teleport(slot, self._park_pose(self._variant_index[name], k, self.half_height[slot]))
         return record
 
-    def _teleport(self, slot: int, pose: Pose) -> None:
+    def _teleport(self, slot: int, pose: Pose, tilt: float = 0.0) -> None:
         self._cache = None
-        half = pose.yaw / 2
+        cy, sy, ct, st = (
+            math.cos(pose.yaw / 2),
+            math.sin(pose.yaw / 2),
+            math.cos(tilt / 2),
+            math.sin(tilt / 2),
+        )
+        quat = [cy * ct, cy * st, sy * st, sy * ct]  # yaw about z, then tilt about the item's x (w, x, y, z)
         self.view.set_world_poses(
-            [list(np.array([pose.x, pose.y, pose.z]) + self.origin)],
-            [[math.cos(half), 0.0, 0.0, math.sin(half)]],
-            indices=[slot],
+            [list(np.array([pose.x, pose.y, pose.z]) + self.origin)], [quat], indices=[slot]
         )
         self.view.set_velocities([[0.0, 0.0, 0.0]], [[0.0, 0.0, 0.0]], indices=[slot])

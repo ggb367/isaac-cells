@@ -201,6 +201,12 @@ def _robot(metrics: Metrics, m: MachineSpec, state: PlantState) -> str:
     return "starved"
 
 
+def _bin(metrics: Metrics, m: MachineSpec, state: PlantState) -> str:
+    """Bins: working while they hold items, else starved (a full bin blocks the belt feeding it)."""
+    return "working" if metrics.items_on(m.machine_id) else "starved"
+
+
+STATUS.add("bin", _bin)
 for _kind in ("conveyor", "buffer", "diverter"):
     STATUS.add(_kind, _carrier)
 STATUS.add("robot", _robot)

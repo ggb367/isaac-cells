@@ -136,6 +136,50 @@ def diverter(
     )
 
 
+def bin_(
+    machine_id: str,
+    length: float,
+    width: float,
+    *,
+    depth: float = 0.3,
+    wall_height: float = 0.4,
+    pile_height: float = 0.6,
+    end_wall_height: float = 0.8,
+    capacity: int = 150,
+    fed: bool = True,
+    asset: str = "bin",
+    **params: Any,
+) -> MachineSpec:
+    """A walled bin that holds a pile; robots pick from it by reach.
+
+    Its floor is ``depth`` below the belt top, and its side walls rise ``wall_height`` above the belt top and
+    its far end wall ``end_wall_height``; the entry wall (at the upstream, -x end, if ``fed``) stops at the
+    belt top so items slide in off the belt that feeds it. Low side walls keep a pile in while arms reach over
+    them; the pile itself heaps up to
+    ``pile_height`` above the floor. ``capacity`` is the most items it holds; a full bin blocks the belt
+    feeding it.
+    """
+    ports = [PortSpec(ENTRY, "entry", Pose(-length / 2, 0.0))] if fed else []
+    return MachineSpec(
+        machine_id,
+        "bin",
+        asset,
+        Pose(),
+        params={
+            "length": length,
+            "width": width,
+            "depth": depth,
+            "wall_height": wall_height,
+            "pile_height": pile_height,
+            "end_wall_height": end_wall_height,
+            "capacity": capacity,
+            **params,
+        },
+        ports=ports,
+        footprint=Footprint(length, width),
+    )
+
+
 def source(machine_id: str, width: float, *, depth: float = 0.2, **params: Any) -> MachineSpec:
     """Where items enter the layout; one exit."""
     return MachineSpec(

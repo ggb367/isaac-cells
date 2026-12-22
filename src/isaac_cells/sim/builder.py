@@ -20,9 +20,11 @@ from isaac_cells.registry import Registry
 from isaac_cells.sensors import make_sensor
 
 from .config import SimConfig
+from .items.dump import Dump
 from .items.pool import ItemPool
 from .items.sink import Sink
 from .items.source import Source
+from .machines.bins import build_bin
 from .machines.buffers import build_buffer
 from .machines.conveyors import build_belt
 from .machines.diverters import build_diverter
@@ -42,6 +44,11 @@ def _belt(world: World, spec: MachineSpec, path: str) -> None:
 @BUILDERS.register("buffer")
 def _buffer(world: World, spec: MachineSpec, path: str) -> None:
     world.buffers[spec.machine_id] = build_buffer(world.stage, spec, path, world.cfg)
+
+
+@BUILDERS.register("bin")
+def _bin(world: World, spec: MachineSpec, path: str) -> None:
+    world.bins[spec.machine_id] = build_bin(world.stage, spec, path, world.cfg)
 
 
 @BUILDERS.register("diverter")
@@ -82,6 +89,7 @@ def author(
     origin: tuple[float, float, float] = (0.0, 0.0, 0.0),
     item_mix: Mapping[str, float] | None = None,
     sources: Mapping[str, Mapping[str, Any]] | None = None,
+    dumps: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> World:
     """Author ``layout`` under ``root`` (placed at ``origin``) on an existing stage, before play.
 
@@ -102,8 +110,11 @@ def author(
     world.source_settings = settings
     mixes = {sid: s.get("mix", item_mix) for sid, s in settings.items()}
     world.source_mixes = mixes
-    variants = sorted({v for mix in mixes.values() for v in (mix or ItemSampler().variants)})
-    world.pool = ItemPool(stage, variants, cfg, root=root, origin=origin) if source_specs else None
+    world.dump_settings = {name: {"mix": item_mix, **d} for name, d in (dumps or {}).items()}
+    dump_mixes = [d["mix"] for d in world.dump_settings.values()]
+    variants = sorted({v for mix in [*mixes.values(), *dump_mixes] for v in (mix or ItemSampler().variants)})
+    has_items = bool(source_specs or world.dump_settings)
+    world.pool = ItemPool(stage, variants, cfg, root=root, origin=origin) if has_items else None
     return world
 
 
@@ -148,6 +159,19 @@ def start(world: World) -> World:
             limit=s.get("limit"),
             burst=int(s.get("burst", 1)),
         )
+    for index, (name, d) in enumerate(world.dump_settings.items()):
+        assert world.pool is not None
+        dseed = seed * 1000 + 900 + index  # disjoint from source and robot seeds
+        world.dumps[name] = Dump(
+            name,
+            world.bins[str(d["bin"])],
+            world.pool,
+            ItemSampler(d.get("mix"), seed=dseed),
+            count=int(d["count"]),
+            at=float(d.get("at", 0.0)),
+            interval=float(d.get("interval", 0.15)),
+            seed=dseed,
+        )
     return world
 
 
@@ -158,6 +182,7 @@ def build(
     seed: int = 0,
     item_mix: Mapping[str, float] | None = None,
     sources: Mapping[str, Mapping[str, Any]] | None = None,
+    dumps: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> World:
     """Build ``layout`` on a new stage, start physics, and return the ``World``.
 
@@ -167,6 +192,6 @@ def build(
     """
     cfg = cfg or SimConfig()
     stage = new_stage(cfg)
-    world = author(stage, layout, cfg, seed=seed, item_mix=item_mix, sources=sources)
+    world = author(stage, layout, cfg, seed=seed, item_mix=item_mix, sources=sources, dumps=dumps)
     play()
     return start(world)

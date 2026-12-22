@@ -15,9 +15,11 @@ from isaac_cells.sensors import ItemPoses, Sensor
 
 from .app import get_app
 from .config import SimConfig
+from .items.dump import Dump
 from .items.pool import ItemPool, ItemRecord
 from .items.sink import Sink
 from .items.source import Source
+from .machines.bins import Bin
 from .machines.buffers import Buffer
 from .machines.conveyors import Belt
 from .machines.diverters import Diverter
@@ -33,6 +35,9 @@ class World:
     cfg: SimConfig
     belts: dict[str, Belt] = field(default_factory=dict)
     buffers: dict[str, Buffer] = field(default_factory=dict)
+    bins: dict[str, Bin] = field(default_factory=dict)
+    dumps: dict[str, Dump] = field(default_factory=dict)
+    dump_settings: dict[str, dict] = field(default_factory=dict)
     diverters: dict[str, Diverter] = field(default_factory=dict)
     robots: dict[str, Robot] = field(default_factory=dict)
     sources: dict[str, Source] = field(default_factory=dict)
@@ -135,6 +140,14 @@ class World:
         for source in self.sources.values():
             source.update(now, dt, positions, active)
             active = self.pool.active()
+        for dump in self.dumps.values():
+            dump.update(now, self.pool.positions(), active)
+            active = self.pool.active()
+        if self.bins:
+            pos = self.pool.positions()[active] if active else np.zeros((0, 3))
+            sizes = np.array([self.pool.size_m[s] for s in active], float).reshape(-1, 3)
+            for b in self.bins.values():
+                b.update(pos, sizes)
 
     def record_fault_drop(self, slot: int, robot_id: str) -> None:
         """Note that a robot fault released the item in ``slot``; a fall soon after has that cause."""
@@ -156,7 +169,9 @@ class World:
 
     def balance(self) -> Balance:
         """Spawned items against items in transit, delivered (per sink) and lost (per cause)."""
-        spawned = sum(src.spawned for src in self.sources.values())
+        spawned = sum(src.spawned for src in self.sources.values()) + sum(
+            d.spawned for d in self.dumps.values()
+        )
         in_transit = len(self.pool.active()) if self.pool is not None else 0
         return balance(spawned, in_transit, {k: s.count for k, s in self.sinks.items()}, self.lost)
 

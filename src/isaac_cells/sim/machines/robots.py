@@ -10,7 +10,7 @@ Layout: ``<machine prim>`` sits at the machine pose; ``mount`` is a static pedes
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, cast
 
@@ -291,6 +291,8 @@ def build_robot(
 ) -> Robot:
     """Reference the robot asset on a mount at the machine pose. Physics views come later, in ``start``."""
     model = ROBOTS[spec.asset]
+    if "home_pan" in spec.params:  # turn the home pose about the base, e.g. to park clear of a bin
+        model = replace(model, home=(model.home[0] + float(spec.params["home_pan"]), *model.home[1:]))
     mount = float(spec.params.get("mount_height", model.mount_height))
     base = UsdGeom.Xform.Define(stage, path).GetPrim()
     set_pose(base, spec.pose)

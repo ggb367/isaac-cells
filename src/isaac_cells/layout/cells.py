@@ -169,6 +169,80 @@ def pick_cell(
     )
 
 
+@dataclass(frozen=True)
+class PileCellGeometry:
+    """Dimensions of ``pile_cell`` (m)."""
+
+    belt_width: float = 0.9
+    link_length: float = 3.0
+    bin_length: float = 2.4
+    bin_width: float = 1.6
+    robot_gap: float = 0.45  # bin wall to robot base centre
+    robot_mount: float = 1.0  # pedestal height: the arm reaches down into the bin from above its walls
+    out_lane: float = 1.0928  # robot base to its output belt's centreline
+    sink_depth: float = 0.2
+
+
+def pile_cell(
+    robot: str = "ur20",
+    *,
+    n_robots: int = 2,
+    reach: float = 1.733,
+    geometry: PileCellGeometry | None = None,
+    belt_speed: float = 0.3,
+    max_belt_speed: float = 0.6,
+    capacity: int = 150,
+) -> CellTemplate:
+    """Robots round a bin that holds a pile, each picking from it and placing onto its own output belt.
+
+    A link belt drops items into the bin over its entry wall, so a pile builds up; robots stand on both long
+    sides of the bin (odd robots on the left, +y; even ones on the right), spread along it, and pick from
+    the top of the pile. Each robot places onto its own output belt; each side's output belts chain to one
+    sink. Nothing leaves the bin unpicked, so the cell has no exit.
+    """
+    g = geometry or PileCellGeometry()
+    if n_robots < 1:
+        raise ValueError("a pile cell needs at least one robot")
+    w = g.belt_width
+    b = LayoutBuilder()
+    b.add(
+        mk.conveyor("link", g.link_length, w, speed=belt_speed, max_speed=max_belt_speed),
+        Pose(g.link_length / 2),
+    )
+    b.attach(mk.bin_("bin", g.bin_length, g.bin_width, capacity=capacity), mk.ENTRY, "link", mk.EXIT)
+    x0 = g.link_length
+    sides = [1.0 if i % 2 == 0 else -1.0 for i in range(n_robots)]
+    for side, tag in ((1.0, "left"), (-1.0, "right")):
+        mine = [i for i, s in enumerate(sides) if s == side]
+        lane = side * (g.bin_width / 2 + g.robot_gap)
+        seg = g.bin_length / max(len(mine), 1)
+        prev = None
+        for k, i in enumerate(mine):
+            rid, out = f"robot_{i + 1}", f"out_{i + 1}"
+            x = x0 + seg * (k + 0.5)
+            # home turned so the arm does not park over the bin, where a dump would land items on it: the end
+            # robots of a side point outward along it, the ones between point away from the bin
+            if k == len(mine) - 1:
+                pan = side * math.pi / 2
+            elif k == 0:
+                pan = -side * math.pi / 2
+            else:
+                pan = math.pi
+            arm = mk.robot(rid, robot, reach=reach, home_pan=pan, mount_height=g.robot_mount)
+            b.add(arm, Pose(x, lane, 0.0, -side * math.pi / 2))
+            b.connect("bin", rid)
+            m = mk.conveyor(out, seg, w, speed=belt_speed, max_speed=max_belt_speed, fed=prev is not None)
+            b.add(m, Pose(x, lane + side * g.out_lane))
+            if prev is not None:
+                b.connect(prev, out, mk.EXIT, mk.ENTRY)
+            b.connect(rid, out)
+            prev = out
+        if prev is not None:  # each side's output belts chain to one sink
+            b.attach(mk.sink(f"sink_{tag}", w, depth=g.sink_depth), mk.ENTRY, prev, mk.EXIT)
+    params = {"robot": robot, "n_robots": n_robots, "reach": reach, "capacity": capacity}
+    return CellTemplate("pile_cell", b.build(), entry=("link", mk.ENTRY), exit=None, params=params)
+
+
 def pick_cell_sampler(overlap: tuple[float, float] = (0.0, 0.7), **kwargs: Any) -> CellSampler:
     """A sampler that draws each cell's ``overlap`` uniformly from a range; other arguments are fixed."""
 
@@ -195,7 +269,9 @@ __all__ = [
     "CellSampler",
     "CellTemplate",
     "PickCellGeometry",
+    "PileCellGeometry",
     "connections_by_reach",
     "pick_cell",
     "pick_cell_sampler",
+    "pile_cell",
 ]

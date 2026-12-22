@@ -16,7 +16,7 @@ from isaac_cells.control.interface import Action, ItemState, Observation, PlantS
 from isaac_cells.control.interlock import exit_occupied
 from isaac_cells.layout.spec import LayoutSpec, MachineSpec
 from isaac_cells.registry import Registry
-from isaac_cells.spatial import Transform
+from isaac_cells.spatial import Transform, quat_to_matrix
 
 from .world import World
 
@@ -26,7 +26,7 @@ FaultApplier = Callable[["SimPlant", MachineSpec, dict[str, Any]], None]
 OBSERVERS: Registry[Observer] = Registry("observer")
 APPLIERS: Registry[Applier] = Registry("action applier")
 FAULT_EFFECTS: Registry[FaultApplier] = Registry("fault effect applier")
-LOCATED_KINDS = ("conveyor", "buffer", "diverter")
+LOCATED_KINDS = ("conveyor", "buffer", "diverter", "bin")
 
 
 class SimPlant:
@@ -140,7 +140,7 @@ class SimPlant:
 
     # privileged state
     def locate(self, x: float, y: float) -> str | None:
-        """The belt or diverter whose footprint contains ``(x, y)``."""
+        """The belt, buffer, diverter or bin whose footprint contains ``(x, y)``."""
         for m in self._located:
             assert m.footprint is not None
             lx, ly = m.pose.inverse().point(x, y)
@@ -213,6 +213,8 @@ class SimPlant:
             }
         for nid, sensor in w.sensors.items():
             st.machines[nid] = sensor.observe()
+        for bid, b in w.bins.items():
+            st.machines[bid] = _bin_state(b)
         for mid in self.effects:
             if self.locked(mid):
                 st.machines.setdefault(mid, {})["locked"] = True
@@ -230,6 +232,20 @@ class SimPlant:
         return rec.item_id if rec is not None else None
 
 
+def top_face(
+    position: np.ndarray, quat: np.ndarray, size: tuple[float, float, float]
+) -> tuple[tuple[float, float, float], float, float]:
+    """The centre of an item's most upward face, its height (size along that axis), and how level it is.
+
+    Level is 1 for a flat face; a tipped item in a pile shows any of its faces on top.
+    """
+    rot = quat_to_matrix(np.asarray(quat, float))
+    up = int(np.argmax(np.abs(rot[2])))
+    sign = 1.0 if rot[2, up] >= 0 else -1.0
+    c = np.asarray(position, float) + rot[:, up] * sign * size[up] / 2
+    return (float(c[0]), float(c[1]), float(c[2])), float(size[up]), float(abs(rot[2, up]))
+
+
 def _same(a: Any, b: Any) -> bool:
     try:
         return bool(np.array_equal(np.asarray(a, dtype=object), np.asarray(b, dtype=object)))
@@ -244,14 +260,21 @@ def _observe_robot(plant: SimPlant, spec: MachineSpec) -> Observation:
     tool = r.tool_pose()
     items: dict[int, dict[str, Any]] = {}
     if w.pool is not None:
-        pos = w.pool.positions()
+        pos, quat = w.pool.poses()
         reach = float(r.model.reach) * plant.reach_view
         base = np.array(spec.pose.xy)
         for slot in w.pool.active():
             if np.hypot(*(pos[slot, :2] - base)) <= reach:
                 rec = w.pool.records[slot]
                 assert rec is not None
-                items[rec.item_id] = {"position": tuple(float(v) for v in pos[slot]), "size": rec.spec.size_m}
+                top, height, flat = top_face(pos[slot], quat[slot], rec.spec.size_m)
+                items[rec.item_id] = {
+                    "position": tuple(float(v) for v in pos[slot]),
+                    "size": rec.spec.size_m,
+                    "top": top,
+                    "height": height,
+                    "flat": flat,
+                }
     return {
         "q": r.joint_positions(),
         "qd": r.joint_velocities(),
@@ -330,7 +353,24 @@ def running(plant: SimPlant, machine_id: str) -> bool:
         return w.buffers[machine_id].speeds[0] != 0.0
     if machine_id in w.diverters:
         return w.diverters[machine_id].speed != 0.0
+    if machine_id in w.bins:
+        return w.bins[machine_id].accepts()
     return True  # sinks and anything else accept items
+
+
+def _bin_state(b: Any) -> dict[str, Any]:
+    return {
+        "n_items": b.n_items,
+        "capacity": b.capacity,
+        "entry_height": b.entry_height,
+        "accepts": b.accepts(),
+        "top_z": b.top_z,
+    }
+
+
+@OBSERVERS.register("bin")
+def _observe_bin(plant: SimPlant, spec: MachineSpec) -> Observation:
+    return _bin_state(plant.world.bins[spec.machine_id])
 
 
 @OBSERVERS.register("buffer")

@@ -6,7 +6,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from .catalog import CATALOG, ItemVariant
+from .catalog import CATALOG, DEFAULT_MIX, ItemVariant
 from .spec import ItemSpec
 
 
@@ -17,7 +17,7 @@ class ItemSampler:
     """
 
     def __init__(self, mix: Mapping[str, float] | None = None, *, seed: int = 0) -> None:
-        mix = dict(mix) if mix is not None else dict.fromkeys(CATALOG.names(), 1.0)
+        mix = dict(mix) if mix is not None else dict(DEFAULT_MIX)
         if not mix or min(mix.values()) < 0 or sum(mix.values()) <= 0:
             raise ValueError("item mix needs non-negative weights with a positive sum")
         self.variants: list[str] = list(mix)
