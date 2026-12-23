@@ -10,6 +10,7 @@ Layout: ``<machine prim>`` sits at the machine pose; ``mount`` is a static pedes
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, cast
@@ -196,10 +197,10 @@ class Robot:
         self,
         lower: np.ndarray | None,
         upper: np.ndarray | None,
-        velocity_scale: float | None,
+        velocity_scale: float | Sequence[float] | None,
         frozen: bool,
     ) -> None:
-        """Apply fault effects: position limits (NaN = none), a velocity-limit scale, a lockout.
+        """Apply fault effects: position limits (NaN = none), velocity scales (one or per joint), a lockout.
 
         Limits clip every joint target and bound the IK; the velocity scale changes the joints' physical
         maximum velocities; a lockout holds the arm where it is and ignores commands.
@@ -208,8 +209,10 @@ class Robot:
         arm = self._arm
         if self._max_vel is None:
             self._max_vel = self.articulation.get_dof_max_velocities(dof_indices=arm).numpy()[0].copy()
-        scale = 1.0 if velocity_scale is None else max(float(velocity_scale), 1e-6)
-        self.articulation.set_dof_max_velocities((self._max_vel * scale)[None], dof_indices=arm)
+        scale = np.maximum(np.asarray(1.0 if velocity_scale is None else velocity_scale, float), 1e-6)
+        max_vel = self._max_vel
+        assert max_vel is not None
+        self.articulation.set_dof_max_velocities((max_vel * scale)[None], dof_indices=arm)
         self.frozen = frozen
         if frozen:
             self.ee_target = None

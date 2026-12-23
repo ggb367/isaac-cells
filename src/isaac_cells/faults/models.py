@@ -5,7 +5,7 @@ apply each effect key to each machine kind:
 
 - ``joint_lower`` / ``joint_upper``: per-joint position limits (``None`` = unchanged);
 - ``lock_joints``: joint indices held at their angle when the fault starts (a zero-width limit);
-- ``joint_velocity_scale``: multiplies the joints' velocity limits;
+- ``joint_velocity_scale``: multiplies the joints' velocity limits (one number, or one per joint);
 - ``suction_success``: multiplies the suction cup's grasp success probability; ``drop``: release now;
 - ``speed_scale``: multiplies a belt's (or diverter's) commanded speed;
 - ``stuck_route``: a diverter stays on this exit whatever it is commanded;
@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
+
+import numpy as np
 
 from isaac_cells.registry import Registry
 
@@ -85,7 +87,8 @@ def merge(effects: list[Effects]) -> Effects:
             if v is None:
                 continue
             if k in out and (k.endswith("_scale") or k == "suction_success"):
-                out[k] = out[k] * v
+                both = np.asarray(out[k], float) * np.asarray(v, float)  # per joint: elementwise
+                out[k] = both.tolist() if both.ndim else float(both)
             elif k in ("lock_joints", "blocked_zones") and k in out:
                 out[k] = sorted(set(out[k]) | set(v))
             elif k in ("joint_lower", "joint_upper") and k in out:

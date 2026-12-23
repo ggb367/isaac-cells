@@ -3,6 +3,7 @@
 Pure Python; the plant applies the effects below the controllers.
 """
 
+from . import deft
 from .injector import At, Fault, FaultInjector, OnEvent, Random, Schedule, scheduled
 from .models import FAULT_MODELS, Effects, merge
 from .repair import DISTRIBUTIONS, sample_repair
@@ -17,6 +18,7 @@ __all__ = [
     "OnEvent",
     "Random",
     "Schedule",
+    "deft",
     "merge",
     "sample_repair",
     "scheduled",
