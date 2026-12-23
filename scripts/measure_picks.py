@@ -44,6 +44,14 @@ ap.add_argument("--robot-gap", type=float, default=None, help="pile cell: bin wa
 ap.add_argument("--contacts", action="store_true", help="record what each robot link touches")
 ap.add_argument("--lean-deg", type=float, default=None, help="bins: most the cup leans off a wall (deg)")
 ap.add_argument("--lean-within", type=float, default=None, help="bins: wall distance that starts a lean (m)")
+ap.add_argument(
+    "--fault",
+    default="none",
+    choices=["none", "reduced_1", "locked_1", "deft"],
+    help="joint fault at the start, as in DEFT: one joint range+velocity reduced, one locked, or DEFT's mix",
+)
+ap.add_argument("--fault-robots", type=int, default=1, help="how many robots get the fault (first ones)")
+ap.add_argument("--fault-seed", type=int, default=0, help="seed of the sampled fault")
 ap.add_argument("--mount", type=float, default=None, help="robot pedestal height (m)")
 ap.add_argument("--diagnose-every", type=float, default=0.5, help="seconds between idle diagnoses (0: off)")
 a = ap.parse_args()
@@ -135,6 +143,21 @@ if a.lean_within is not None:
     picker.lean_within = a.lean_within
 rt.attach(picker, robots)
 rt.run(0.1)  # robots started: their physics views exist
+faults: dict[str, dict] = {}
+if a.fault != "none":
+    from isaac_cells.faults import FAULT_MODELS, deft
+
+    frng = np.random.default_rng(a.fault_seed)
+    kw = {
+        "reduced_1": {"count": 1, "kinds": ["range_velocity"]},
+        "locked_1": {"count": 1, "kinds": ["locked"]},
+        "deft": {"kinds": ["locked", "range", "velocity"]},
+    }[a.fault]
+    for r in robots[: a.fault_robots]:
+        lo, hi = world.robots[r].joint_limits()
+        p = {"n": len(lo), **deft.sample(frng, lo, hi, **kw)}
+        faults[r] = p
+        plant.set_faults(r, FAULT_MODELS["joint_fault"](p))
 
 
 def max_vel(r: str) -> np.ndarray:
@@ -553,6 +576,9 @@ with out.open("w") as f:
                 "robot_gap": a.robot_gap,
                 "lean_deg": picker.lean_deg,
                 "lean_within": picker.lean_within,
+                "fault": a.fault,
+                "fault_seed": a.fault_seed,
+                "faults": faults,
                 "physics_dt": cfg.physics_dt,
                 "control_period": picker.period,
                 "placed_per_min": sum(len(x.placed) for x in picker.arms.values()) / (a.seconds / 60),
