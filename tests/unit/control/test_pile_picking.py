@@ -133,3 +133,13 @@ def test_explain_gives_the_reason_the_choice_skipped_each_item():
         6: "not_on_pick_machine",
     }
     assert picker._choose(robot, items, layout) == 4
+
+
+def test_cup_leans_off_a_near_wall_and_stays_upright_mid_bin():
+    layout, picker, _ = _setup()
+    b = layout.machine("c0_bin")
+    y_wall = b.pose.y + b.params["width"] / 2
+    mid = picker._lean(b, np.array([b.pose.x, b.pose.y, 1.2]))
+    at_wall = picker._lean(b, np.array([b.pose.x, y_wall, 1.2]))
+    assert mid is None and at_wall is not None
+    assert at_wall[1] < 0 and np.isclose(np.degrees(np.arccos(at_wall[2])), picker.lean_deg)

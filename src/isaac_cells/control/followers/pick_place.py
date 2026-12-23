@@ -217,6 +217,7 @@ class _Arm:
     transit: float = 0.0  # lowest tool height while moving to and from the pick spot (a bin's walls)
     descend_from: float = 0.0
     align: np.ndarray | None = None  # turns the tool's axis onto a tilted face's normal
+    lean: np.ndarray | None = None  # tool axis for a level face, leaning off a wall (setpoint ``tool_axis``)
     offset: float = 0.0  # tool distance from the face along its normal while gripping
     best: float = np.inf  # closest the tool has come to its approach goal, and since when
     best_since: float = 0.0
@@ -380,6 +381,7 @@ class ScriptedPickPlace:
             if pick is not None and pick in items and pick not in arm.placed and sp.get("place") is not None:
                 arm.item, arm.place = int(pick), np.asarray(sp["place"], float)
                 arm.transit = float(sp.get("transit", 0.0))
+                arm.lean = None if sp.get("tool_axis") is None else np.asarray(sp["tool_axis"], float)
                 self._enter(arm, APPROACH, now)
         elif arm.phase in (APPROACH, DESCEND) and (item is None or sp.get("pick") != arm.item):
             arm.aborts += 1
@@ -413,6 +415,9 @@ class ScriptedPickPlace:
             top = item_top(item)
             v = self._velocity(arm, int(arm.item if arm.item is not None else -1), pos, now)
             n = item_normal(item)
+            if arm.lean is not None:  # lean the tool off a wall by as much as it leans off straight up
+                n = n + arm.lean - np.array([0.0, 0.0, 1.0])
+                n = n / np.linalg.norm(n)
             arm.align = _align(n)  # the cup meets a tilted face square on
             stand = top + v * self.lead + n * self.standoff
             assert arm.target is not None

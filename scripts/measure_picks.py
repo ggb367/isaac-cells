@@ -42,6 +42,8 @@ ap.add_argument(
 )
 ap.add_argument("--robot-gap", type=float, default=None, help="pile cell: bin wall to robot base (m)")
 ap.add_argument("--contacts", action="store_true", help="record what each robot link touches")
+ap.add_argument("--lean-deg", type=float, default=None, help="bins: most the cup leans off a wall (deg)")
+ap.add_argument("--lean-within", type=float, default=None, help="bins: wall distance that starts a lean (m)")
 ap.add_argument("--mount", type=float, default=None, help="robot pedestal height (m)")
 ap.add_argument("--diagnose-every", type=float, default=0.5, help="seconds between idle diagnoses (0: off)")
 a = ap.parse_args()
@@ -127,6 +129,10 @@ if a.descend_speed is not None:
     picker.descend_speed = a.descend_speed
 if a.turn is not None:
     picker.turn = a.turn
+if a.lean_deg is not None:
+    picker.lean_deg = a.lean_deg
+if a.lean_within is not None:
+    picker.lean_within = a.lean_within
 rt.attach(picker, robots)
 rt.run(0.1)  # robots started: their physics views exist
 
@@ -545,6 +551,8 @@ with out.open("w") as f:
                 "carry_timeout": picker.carry_timeout,
                 "mount": a.mount,
                 "robot_gap": a.robot_gap,
+                "lean_deg": picker.lean_deg,
+                "lean_within": picker.lean_within,
                 "physics_dt": cfg.physics_dt,
                 "control_period": picker.period,
                 "placed_per_min": sum(len(x.placed) for x in picker.arms.values()) / (a.seconds / 60),

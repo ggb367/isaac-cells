@@ -12,6 +12,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
+
 from isaac_cells.layout.geometry import chord
 from isaac_cells.layout.spec import LayoutSpec, MachineSpec
 from isaac_cells.robots import ROBOTS
@@ -102,6 +104,8 @@ class LocalPickPlace(ScriptedPickPlace):
     min_window: float = 0.3
     min_window_s: float = 3.0  # UR20 in Isaac: approach + descend take up to about 3.6 s (90th percentile)
     min_flat: float = 0.7  # bins: the cup tilts to meet a face up to about 45 degrees from level
+    lean_within: float = 0.35  # bins: pick spots this close to a wall get the cup leant off it (m)
+    lean_deg: float = 25.0  # bins: the most the cup leans off straight up there; bellows cups take ~30
     wall_clearance: float = 0.15  # bins: tool height above the wall top moving in and out
     wrist: float = 0.3  # bins: wrist centre above the item top while gripping, for the 3D reach check
     retry_s: float = 10.0  # an item a robot failed to grip is skipped by it this long, doubling per failure
@@ -165,6 +169,9 @@ class LocalPickPlace(ScriptedPickPlace):
                 if b is not None:  # clear the bin's walls on the way in and out
                     wall = float(b.params.get("top_z", self.top_z)) + float(b.params["wall_height"])
                     o["setpoint"]["transit"] = wall + self.wall_clearance
+                    lean = self._lean(b, item_top(items[claim]))
+                    if lean is not None:
+                        o["setpoint"]["tool_axis"] = lean
             local[rid] = o
         return super().act(local, ctx)
 
@@ -258,6 +265,27 @@ class LocalPickPlace(ScriptedPickPlace):
     def _covered(self, iid: int, it: Mapping[str, Any], items: Mapping[int, Mapping[str, Any]]) -> bool:
         """Whether another item lies on this one anywhere (lifting it would drag that item along)."""
         return any(jid != iid and rests_on(o, it) for jid, o in items.items())
+
+    def _lean(self, b: MachineSpec, top: np.ndarray) -> tuple[float, float, float] | None:
+        """Tool axis leaning off the walls a pick spot is within ``lean_within`` of, up to ``lean_deg``.
+
+        The arm's wrist sits about 0.4 m above the cup; straight down next to a wall, it rests on the wall.
+        """
+        if self.lean_within <= 0 or self.lean_deg <= 0:
+            return None
+        lx, ly = b.pose.inverse().point(float(top[0]), float(top[1]))
+        away = np.zeros(2)
+        halves = (float(b.params["length"]) / 2, float(b.params["width"]) / 2)
+        for i, (c, half) in enumerate(zip((lx, ly), halves, strict=True)):
+            away[i] += max(0.0, 1.0 - (c + half) / self.lean_within)  # near the low wall: lean to +
+            away[i] -= max(0.0, 1.0 - (half - c) / self.lean_within)
+        size = float(np.linalg.norm(away))
+        if size < 1e-9:
+            return None
+        cy, sy = math.cos(b.pose.yaw), math.sin(b.pose.yaw)
+        d = np.array([cy * away[0] - sy * away[1], sy * away[0] + cy * away[1]]) / size
+        tilt = math.radians(self.lean_deg) * min(size, 1.0)
+        return (float(d[0] * math.sin(tilt)), float(d[1] * math.sin(tilt)), math.cos(tilt))
 
     def _bin_of(self, robot: MachineSpec, it: Mapping[str, Any], layout: LayoutSpec) -> MachineSpec | None:
         x, y, _ = it["position"]
