@@ -13,6 +13,7 @@ Writes one row per pick cycle (``kind: cycle``), one per robot with joint speed 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import time
 from pathlib import Path
@@ -39,7 +40,9 @@ ap.add_argument(
     default=None,
     help="suction tool length (m) past the flange, along its outward axis (default: the robot's)",
 )
-ap.add_argument("--mount", type=float, default=None, help="belt cell: robot pedestal height (m)")
+ap.add_argument("--robot-gap", type=float, default=None, help="pile cell: bin wall to robot base (m)")
+ap.add_argument("--contacts", action="store_true", help="record what each robot link touches")
+ap.add_argument("--mount", type=float, default=None, help="robot pedestal height (m)")
 ap.add_argument("--diagnose-every", type=float, default=0.5, help="seconds between idle diagnoses (0: off)")
 a = ap.parse_args()
 out = Path(a.out)
@@ -52,7 +55,7 @@ launch(headless=True)
 from isaac_cells.control import Runtime  # noqa: E402
 from isaac_cells.control.followers.setpoints import LocalPickPlace  # noqa: E402
 from isaac_cells.items.catalog import PARCEL_MIX  # noqa: E402
-from isaac_cells.layout.cells import PickCellGeometry, pick_cell, pile_cell  # noqa: E402
+from isaac_cells.layout.cells import PickCellGeometry, PileCellGeometry, pick_cell, pile_cell  # noqa: E402
 from isaac_cells.layout.generators import line  # noqa: E402
 from isaac_cells.metrics import PickCycleLog  # noqa: E402
 from isaac_cells.sim.builder import build  # noqa: E402
@@ -63,15 +66,19 @@ from isaac_cells.spatial import quat_to_matrix  # noqa: E402
 
 robot = "ur20"
 if a.tool_offset is not None:  # a cup on an extension: the flange stays this far off the face
-    import dataclasses
-
     from isaac_cells.robots import ROBOTS
 
     robot = f"ur20_tool_{a.tool_offset:g}"
     ROBOTS.add(robot, dataclasses.replace(ROBOTS["ur20"], name=robot, tool_offset=(a.tool_offset, 0.0, 0.0)))
 cfg = SimConfig(item_pool_size=a.pool)
 if a.cell == "pile":
-    layout = line(1, pile_cell(robot=robot))
+    pg = PileCellGeometry()
+    pg = dataclasses.replace(
+        pg,
+        robot_mount=pg.robot_mount if a.mount is None else a.mount,
+        robot_gap=pg.robot_gap if a.robot_gap is None else a.robot_gap,
+    )
+    layout = line(1, pile_cell(robot=robot, geometry=pg))
     world = build(
         layout,
         cfg,
@@ -83,6 +90,17 @@ if a.cell == "pile":
 else:
     layout = line(1, pick_cell(robot=robot, geometry=PickCellGeometry(robot_mount=a.mount)))
     world = build(layout, cfg, seed=a.seed, item_mix=PARCEL_MIX, sources={"source": {"rate": a.rate}})
+contact_hits: dict[str, dict[tuple[str, str], float]] = {}  # robot: (link, other collider): last time
+link_owner: dict[str, str] = {}
+if a.contacts:  # PhysX contact reports on every robot link (omni.physx immediate contact report API)
+    from pxr import PhysxSchema, Usd, UsdPhysics
+
+    for rid, rb in world.robots.items():
+        contact_hits[rid] = {}
+        for prim in Usd.PrimRange(world.stage.GetPrimAtPath(rb.path)):
+            if prim.HasAPI(UsdPhysics.RigidBodyAPI):
+                PhysxSchema.PhysxContactReportAPI.Apply(prim).CreateThresholdAttr().Set(0.0)
+                link_owner[str(prim.GetPath())] = rid
 world.start_belts()
 pool = world.pool
 assert pool is not None
@@ -222,9 +240,13 @@ def record_failure(r: str, phase_before: str, kind: str = "failure") -> None:
     arm, rb = picker.arms[r], world.robots[r]
     it = plant.observe(r).get("items", {}).get(arm.item)
     tool = rb.tool_pose()
+    touching = [
+        {"link": k[0], "other": k[1]} for k, at in contact_hits.get(r, {}).items() if world.time - at < 0.5
+    ]
     row: dict = {
         "kind": kind,
         "t": world.time,
+        "touching": touching,
         "robot": r,
         "item": arm.item,
         "phase": phase_before,
@@ -354,8 +376,26 @@ def take_pictures() -> None:
         pending.pop(0)
 
 
+def read_contacts(t: float) -> None:
+    """Remember, per robot, which collider each of its links touched last and when."""
+    from omni.physx import get_physx_simulation_interface
+    from pxr import PhysicsSchemaTools
+
+    headers, _ = get_physx_simulation_interface().get_contact_report()[:2]
+    for h in headers:
+        a0 = str(PhysicsSchemaTools.intToSdfPath(h.actor0))
+        a1 = str(PhysicsSchemaTools.intToSdfPath(h.actor1))
+        c0 = str(PhysicsSchemaTools.intToSdfPath(h.collider0))
+        c1 = str(PhysicsSchemaTools.intToSdfPath(h.collider1))
+        for mine, other in ((a0, c1), (a1, c0)):
+            if mine in link_owner:
+                contact_hits[link_owner[mine]][(mine.rsplit("/", 1)[-1], other)] = t
+
+
 def tick(_rt: object) -> None:
     t = world.time
+    if a.contacts:
+        read_contacts(t)
     ticks[0] += 1
     if cams:
         take_pictures()
@@ -380,6 +420,13 @@ def tick(_rt: object) -> None:
         if cyc is not None and r in last_q0:
             b = base.setdefault(id(cyc), {"travel": {}, "lift_q0": None, "release_q0": None})
             b["travel"][arm.phase] = b["travel"].get(arm.phase, 0.0) + abs(q0 - last_q0[r])
+            if arm.phase == "descend" and "pick_top" not in b and arm.item is not None:
+                it = plant.observe(r)["items"].get(arm.item)  # where the cup goes down, once per cycle
+                if it is not None:
+                    top, spec = np.asarray(it["top"], float), layout.machine(r)
+                    b["pick_top"] = top.round(3).tolist()
+                    d = float(np.hypot(top[0] - spec.pose.x, top[1] - spec.pose.y))
+                    b["pick_from_base_m"] = round(d, 3)
             if arm.phase == "lift" and b["lift_q0"] is None:
                 b["lift_q0"] = q0
             if arm.phase == "release" and b["release_q0"] is None:
@@ -416,6 +463,8 @@ with out.open("w") as f:
                     "mass_kg": masses.get(row["item"]),
                     "base_travel_rad": b.get("travel"),
                     "base_turn_lift_to_release_rad": turn,
+                    "pick_top": b.get("pick_top"),
+                    "pick_from_base_m": b.get("pick_from_base_m"),
                 }
             )
             + "\n"
@@ -495,6 +544,7 @@ with out.open("w") as f:
                 "turn": picker.turn,
                 "carry_timeout": picker.carry_timeout,
                 "mount": a.mount,
+                "robot_gap": a.robot_gap,
                 "physics_dt": cfg.physics_dt,
                 "control_period": picker.period,
                 "placed_per_min": sum(len(x.placed) for x in picker.arms.values()) / (a.seconds / 60),
