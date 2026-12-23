@@ -112,6 +112,7 @@ class Robot:
     fault_upper: np.ndarray | None = None
     frozen: bool = False
     _max_vel: np.ndarray | None = field(default=None, repr=False)
+    _vel_scale: np.ndarray | None = field(default=None, repr=False)
 
     @property
     def robot_path(self) -> str:
@@ -187,6 +188,12 @@ class Robot:
             hi = np.fmin(hi, self.fault_upper)
         return lo, np.maximum(hi, lo)
 
+    def max_velocities(self) -> np.ndarray:
+        """Arm joint speed limits, a fault's velocity scale included."""
+        if self._max_vel is None:
+            self._max_vel = self.articulation.get_dof_max_velocities(dof_indices=self._arm).numpy()[0].copy()
+        return self._max_vel if self._vel_scale is None else self._max_vel * self._vel_scale
+
     def _clip(self, q: np.ndarray) -> np.ndarray:
         if self.fault_lower is None and self.fault_upper is None:
             return q
@@ -213,6 +220,7 @@ class Robot:
         max_vel = self._max_vel
         assert max_vel is not None
         self.articulation.set_dof_max_velocities((max_vel * scale)[None], dof_indices=arm)
+        self._vel_scale = np.broadcast_to(scale, max_vel.shape).copy()
         self.frozen = frozen
         if frozen:
             self.ee_target = None

@@ -297,6 +297,7 @@ def _observe_robot(plant: SimPlant, spec: MachineSpec) -> Observation:
         "q_lower": r.effective_limits()[0],  # a fault's limits included
         "q_upper": r.effective_limits()[1],
         "qd": r.joint_velocities(),
+        "qd_max": r.max_velocities(),  # a fault's velocity scale included
         "tool_position": tool.position,
         "base_position": (spec.pose.x, spec.pose.y, spec.pose.z),
         "mount": _mount(spec),

@@ -223,6 +223,16 @@ class _Arm:
     best_since: float = 0.0
     pick_from: np.ndarray | None = None  # where the held item was gripped, to put it back
     returning: bool = False  # carrying the item back: it could not be lifted clear or carried on
+    q_home: np.ndarray | None = None  # joint angles when first seen
+    q_goal: np.ndarray | None = None  # joint-space approach: angles that put the tool at the hover goal
+    q_cmd: np.ndarray | None = None  # and the joint target moving toward them
+    q_for: np.ndarray | None = None  # the hover goal those angles were solved for
+    joint_done: bool = False  # joint-space move finished (or not possible): Cartesian from here
+    joint_on: bool = False  # a carry that stalled in tool space is moving in joint space
+    q_sent_at: float | None = None  # when the joint target reached the goal angles
+    tilted: bool = False  # the joint-space goal needed the tool tilted off straight down
+    hold: tuple[float, ...] | None = None  # then the tool orientation kept for the rest of the cycle
+    hold_angle: float = 0.0  # and the tool's angle about the base when it was taken
 
 
 @dataclass
@@ -241,6 +251,12 @@ class ScriptedPickPlace:
     while lowering before it releases. ``turn``: which way the base swings, a key of ``TURNS``.
     ``carry_timeout``: seconds a carry may make no headway before the item is put back where it was gripped.
     A held item is carried above the robot's pedestal (observation ``mount``) when its path crosses it.
+    ``reach_chains`` (robot -> kinematic chain and the tool column pointing out), when given, makes the
+    approach a joint-space move, and a carry that stalls in tool space for ``joint_fallback_s`` one too:
+    inverse kinematics within the current (faulted) joint limits for the goal, then a straight line in
+    joint space at the joints' speed limits (observation ``qd_max``), which stays inside the limits; the
+    tool then finishes in Cartesian space. A tool-space step alone stalls at a narrowed limit when the
+    solution lies on the other side of it (another elbow branch).
     """
 
     hover: float = 0.15
@@ -266,6 +282,15 @@ class ScriptedPickPlace:
     turn: str = "via_home"  # base swing direction, a key of TURNS
     carry_timeout: float = 6.0  # seconds a carry may make no headway before the item is put back
     period: float = 1.0 / 60.0
+    reach_chains: Mapping[str, tuple[Any, int]] = field(default_factory=dict)
+    joint_speed_frac: float = 0.9  # of each joint's speed limit, on joint-space moves
+    joint_resolve: float = 0.05  # re-solve the approach angles when the hover goal moves this far (m)
+    joint_handoff: float = 0.05  # hand over to the Cartesian step this close to the hover goal (m)
+    joint_fallback_s: float = 1.0  # a carry that makes no headway this long moves in joint space instead
+    joint_settle_s: float = 0.5  # joint target at the goal this long without arriving (blocked): tool space
+    joint_tilt_deg: float = (
+        15.0  # the most a joint-space goal may tilt the tool, when straight is out of reach
+    )
     arms: dict[str, _Arm] = field(default_factory=dict)
     _last_time: float | None = None
 
@@ -352,6 +377,11 @@ class ScriptedPickPlace:
         arm.phase, arm.since = phase, now
         arm.rise_since = None  # climbing time is capped per phase, so an out-of-reach height cannot loop
         arm.best, arm.best_since = np.inf, now
+        arm.q_goal = arm.q_cmd = arm.q_for = None
+        arm.joint_done = arm.joint_on = arm.tilted = False
+        arm.q_sent_at = None
+        if phase == IDLE:
+            arm.hold = None
         if phase != DESCEND:
             arm.align = None  # level again once it lifts (or gives up)
 
@@ -362,6 +392,8 @@ class ScriptedPickPlace:
             arm.home, arm.orientation, arm.target = tool.copy(), tuple(o["tool_orientation"]), tool.copy()
             if o.get("base_position") is not None:
                 arm.base = np.asarray(o["base_position"], float)
+            if o.get("q") is not None:
+                arm.q_home = np.asarray(o["q"], float).copy()
             if o.get("q") is not None and o.get("q_lower") is not None and o.get("q_upper") is not None:
                 arm.base_q = (float(o["q"][0]), float(o["q_lower"][0]), float(o["q_upper"][0]))
             if o.get("mount") is not None:
@@ -374,6 +406,7 @@ class ScriptedPickPlace:
         grip = arm.phase in (DESCEND, LIFT, MOVE, OVER, LOWER)
         item = items.get(arm.item) if arm.item is not None else None
         near = float(np.linalg.norm(arm.target - tool)) <= self.tolerance * 2
+        joint_cmd: np.ndarray | None = None
 
         if arm.phase == IDLE:
             self._go_clear(arm, tool, [arm.home], self._tool_req(arm, tool, [arm.home], items), dt)
@@ -395,8 +428,13 @@ class ScriptedPickPlace:
             goal[2] = self._clear_height(pos, float(top[2]), items) + self.hover  # above taller neighbours
             goal[2] = max(goal[2], arm.transit)
             others = {k: x for k, x in items.items() if k != arm.item}
-            req = max(self._tool_req(arm, tool, [goal], others), arm.transit)
-            self._go_clear(arm, tool, [goal], req, dt)
+            n = item_normal(item)
+            if arm.lean is not None:
+                n = n + arm.lean - np.array([0.0, 0.0, 1.0])
+            joint_cmd = self._joint_move(rid, arm, o, goal, tool, now, dt, tilt_axis=-n / np.linalg.norm(n))
+            if joint_cmd is None:
+                req = max(self._tool_req(arm, tool, [goal], others), arm.transit)
+                self._go_clear(arm, tool, [goal], req, dt)
             dist = float(np.linalg.norm(goal - tool))
             if dist < arm.best - 0.01:
                 arm.best, arm.best_since = dist, now
@@ -479,7 +517,18 @@ class ScriptedPickPlace:
             path = self._transfer_path(arm, tool)[:-1]  # (pull-in point,) wait point
             floor = float(arm.place[2]) + self.hover
             req = max(self._held_req(arm, tool, path, others), floor)
-            self._go_clear(arm, tool, path, req, dt, now)
+            if (
+                rid in self.reach_chains
+                and not arm.joint_done
+                and now - arm.best_since > self.joint_fallback_s
+            ):
+                arm.joint_on = True  # stalled in tool space (a narrowed limit in the way): go in joint space
+            if arm.joint_on:
+                wait = np.array([path[-1][0], path[-1][1], req])
+                down = None if arm.hold is None else -quat_to_matrix(arm.hold)[:, self.reach_chains[rid][1]]
+                joint_cmd = self._joint_move(rid, arm, o, wait, tool, now, dt, axis_down=down)
+            if joint_cmd is None:
+                self._go_clear(arm, tool, path, req, dt, now)
             if np.linalg.norm((path[-1] - tool)[:2]) <= self.tolerance * 2 and self._clear(arm, items, tool):
                 self._enter(arm, OVER, now)
             elif self._stalled(arm, float(np.linalg.norm((path[-1] - tool)[:2])), now) and self._clear(
@@ -529,7 +578,114 @@ class ScriptedPickPlace:
             arm.aborts += 1
             self._enter(arm, RETREAT, now)
             grip = False
+        if joint_cmd is not None:
+            return {"joint_position": tuple(float(x) for x in joint_cmd), "gripper": grip}
         return {"ee_pose": (tuple(arm.target), self._orientation(arm)), "gripper": grip}
+
+    def _joint_move(
+        self,
+        rid: str,
+        arm: _Arm,
+        o: Observation,
+        goal: np.ndarray,
+        tool: np.ndarray,
+        now: float,
+        dt: float,
+        axis_down: np.ndarray | None = None,
+        tilt_axis: np.ndarray | None = None,
+    ) -> np.ndarray | None:
+        """Next joint target of a joint-space move to ``goal``, or None to move the tool instead.
+
+        The tool's outward axis points along ``axis_down`` (default straight down); if no angles within the
+        limits do that, within ``joint_tilt_deg`` of ``tilt_axis`` (or of ``axis_down``), and the tool then
+        keeps the orientation it arrives with for the rest of the cycle (``hold``), turned with the base.
+        """
+        if arm.joint_done or rid not in self.reach_chains or o.get("q") is None or o.get("q_lower") is None:
+            return None
+        if float(np.linalg.norm(goal - tool)) < self.joint_handoff:
+            return self._joint_finish(arm, o, tool)
+        chain, axis = self.reach_chains[rid]
+        q = np.asarray(o["q"], float)
+        lo, hi = np.asarray(o["q_lower"], float), np.asarray(o["q_upper"], float)
+        if arm.q_for is None or float(np.linalg.norm(goal - arm.q_for)) > self.joint_resolve:
+            seeds = [x for x in (arm.q_goal, q, arm.q_home) if x is not None]
+            if arm.q_home is not None:  # the other elbow branch, for a limit that rules out this one
+                seeds.append(arm.q_home * np.array([1.0, 1.0, -1.0, 1.0, 1.0, 1.0])[: len(q)])
+            down = np.array([0.0, 0.0, -1.0]) if axis_down is None else np.asarray(axis_down, float)
+            vmax = np.asarray(o.get("qd_max", np.full(len(q), np.pi)), float)
+            floor = arm.transit - 0.05 if arm.transit > 0 else -np.inf
+            sol = self._solve(chain, axis, goal, down, 1 - math.cos(0.1), lo, hi, seeds, q, vmax, floor)
+            if sol is None:  # a narrowed limit rules out a straight tool: let it tilt (a cup's compliance)
+                tol = 1 - math.cos(math.radians(self.joint_tilt_deg))
+                tilt = down if tilt_axis is None else np.asarray(tilt_axis, float)
+                sol = self._solve(chain, axis, goal, tilt, tol, lo, hi, seeds, q, vmax, floor)
+                arm.tilted = sol is not None
+            if sol is None:  # no angles for it within the limits: leave it to the tool-space step
+                arm.joint_done = True
+                return None
+            arm.q_goal, arm.q_for = sol, goal.copy()
+            if arm.q_cmd is None:
+                arm.q_cmd = q.copy()
+        assert arm.q_goal is not None and arm.q_cmd is not None
+        step = arm.q_goal - arm.q_cmd
+        vmax = np.asarray(o.get("qd_max", np.full(len(q), np.pi)), float) * self.joint_speed_frac
+        t_left = float(np.max(np.abs(step) / np.maximum(vmax, 1e-6)))
+        if t_left > dt:
+            arm.q_cmd = arm.q_cmd + step * (dt / t_left)  # all joints arrive together: a line in joint space
+            arm.q_sent_at = None
+            arm.best_since = now  # still moving: not stalled
+        elif float(np.max(np.abs(q - arm.q_goal))) < 0.02:  # arrived (the chain model's error aside)
+            return self._joint_finish(arm, o, tool)
+        else:
+            arm.q_cmd = arm.q_goal.copy()
+            arm.q_sent_at = now if arm.q_sent_at is None else arm.q_sent_at
+            if (
+                now - arm.q_sent_at > self.joint_settle_s
+            ):  # held off the goal (a contact): finish in tool space
+                return self._joint_finish(arm, o, tool)
+        arm.q_cmd = np.clip(arm.q_cmd, lo, hi)
+        arm.target = tool.copy()  # the tool-space step picks up from where the arm is
+        return arm.q_cmd
+
+    @staticmethod
+    def _solve(
+        chain: Any,
+        axis: int,
+        goal: np.ndarray,
+        z_axis: np.ndarray,
+        tol: float,
+        lo: np.ndarray,
+        hi: np.ndarray,
+        seeds: list[np.ndarray],
+        q: np.ndarray,
+        vmax: np.ndarray,
+        floor: float,
+    ) -> np.ndarray | None:
+        """The quickest solution to reach from ``q``, of one per seed, with elbow and wrist above ``floor``.
+
+        ``floor`` is a bin's wall top: an elbow-down solution drops the arm onto the wall.
+        """
+        best, best_t = None, np.inf
+        for seed in seeds:
+            sol = chain.reach(goal, z_axis, lo, hi, [seed], axis=axis, axis_tol=tol)
+            if sol.q is None:
+                continue
+            qs = np.asarray(sol.q, float)
+            if np.isfinite(floor) and min(float(f[2, 3]) for f in chain.frames(qs)[2:-1]) < floor:
+                continue
+            t = float(np.max(np.abs(qs - q) / np.maximum(vmax, 1e-6)))
+            if t < best_t:
+                best, best_t = qs, t
+        return best
+
+    def _joint_finish(self, arm: _Arm, o: Observation, tool: np.ndarray) -> None:
+        """End a joint-space move; a tilted tool keeps its orientation from here on."""
+        arm.joint_done = True
+        arm.target = tool.copy()
+        if arm.tilted and o.get("tool_orientation") is not None:
+            arm.hold = tuple(float(x) for x in o["tool_orientation"])
+            arm.hold_angle = _polar(tool, arm.base)[1] if arm.base is not None else 0.0
+        return None
 
     def _orientation(self, arm: _Arm) -> tuple[float, ...]:
         """Home tool orientation turned about z by the arm's swing, so a held item turns with the robot.
@@ -540,6 +696,9 @@ class ScriptedPickPlace:
             q0 = np.asarray(arm.orientation or (1.0, 0.0, 0.0, 0.0), float)
             return tuple(float(x) for x in (quat_mul(arm.align, q0) if arm.align is not None else q0))
         a = _polar(arm.target, arm.base)[1]
+        if arm.hold is not None:  # a tilted tool (a narrowed limit): keep the reached orientation, turned
+            a += 2 * np.pi * round((arm.hold_angle - a) / (2 * np.pi))
+            return tuple(float(x) for x in quat_mul(quat_from_yaw(a - arm.hold_angle), np.asarray(arm.hold)))
         ref = arm.angle if arm.angle is not None else arm.home_angle
         a += 2 * np.pi * round((ref - a) / (2 * np.pi))
         q = quat_mul(quat_from_yaw(a - arm.home_angle), arm.orientation)

@@ -119,8 +119,6 @@ class LocalPickPlace(ScriptedPickPlace):
     _picks: dict[str, list[str]] = field(default_factory=dict)
     _places: dict[str, str] = field(default_factory=dict)
     _claims: dict[str, int] = field(default_factory=dict)
-    # optional: robot -> (kinematic chain, tool column pointing out); items it cannot reach are not chosen
-    reach_chains: Mapping[str, tuple[Any, int]] = field(default_factory=dict)
     reach_axis_tol_deg: float = 15.0  # how far the cup may be off the face normal and still count as reaching
     reach_memo_s: float = 5.0
     _obs: dict[str, Observation] = field(default_factory=dict)
