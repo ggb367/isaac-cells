@@ -143,3 +143,20 @@ def test_cup_leans_off_a_near_wall_and_stays_upright_mid_bin():
     at_wall = picker._lean(b, np.array([b.pose.x, y_wall, 1.2]))
     assert mid is None and at_wall is not None
     assert at_wall[1] < 0 and np.isclose(np.degrees(np.arccos(at_wall[2])), picker.lean_deg)
+
+
+def test_items_the_arm_cannot_reach_within_its_limits_are_not_chosen():
+    from types import SimpleNamespace
+
+    layout, picker, robot = _setup()
+    b = layout.machine("c0_bin").pose
+
+    class Chain:  # reaches only spots with x below the bin centre
+        def reach(self, position, z_axis, lower, upper, seeds, **kw):
+            return SimpleNamespace(q=np.zeros(6) if position[0] < b.x else None)
+
+    picker.reach_chains = {robot.machine_id: (Chain(), 0)}
+    items = {1: _item(b.x - 0.3, b.y + 0.2, 1.3), 2: _item(b.x + 0.3, b.y + 0.2, 1.4)}
+    obs = {"items": items, "q": np.zeros(6), "q_lower": -np.ones(6), "q_upper": np.ones(6)}
+    assert picker.explain(robot.machine_id, obs, layout) == {1: "pickable", 2: "kinematically_out"}
+    assert picker._choose(robot, items, layout) == 1  # the higher item 2 would come first without the check

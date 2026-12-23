@@ -119,6 +119,13 @@ class LocalPickPlace(ScriptedPickPlace):
     _picks: dict[str, list[str]] = field(default_factory=dict)
     _places: dict[str, str] = field(default_factory=dict)
     _claims: dict[str, int] = field(default_factory=dict)
+    # optional: robot -> (kinematic chain, tool column pointing out); items it cannot reach are not chosen
+    reach_chains: Mapping[str, tuple[Any, int]] = field(default_factory=dict)
+    reach_axis_tol_deg: float = 15.0  # how far the cup may be off the face normal and still count as reaching
+    reach_memo_s: float = 5.0
+    _obs: dict[str, Observation] = field(default_factory=dict)
+    _first_q: dict[str, np.ndarray] = field(default_factory=dict)
+    _reach_memo: dict[tuple, tuple[bool, float]] = field(default_factory=dict)
 
     def reset(self, ctx: ControlContext) -> None:
         """Index pick and place belts from the layout."""
@@ -153,6 +160,7 @@ class LocalPickPlace(ScriptedPickPlace):
             self._now = ctx.time
             items: Mapping[int, Mapping[str, Any]] = o.get("items", {})
             robot = layout.machine(rid)
+            self._obs[rid] = o
             if claim is not None and (
                 claim not in items or (not busy and self._key(robot, items[claim], layout) is None)
             ):
@@ -208,7 +216,36 @@ class LocalPickPlace(ScriptedPickPlace):
             return self._unpickable(robot, it, layout), None
         if key[0] == 1 and self._covered(iid, it, items):
             return "covered", key
+        if self.reach_chains and not self._reaches(robot, it, layout):
+            return "kinematically_out", None
         return None, key
+
+    def _reaches(self, robot: MachineSpec, it: Mapping[str, Any], layout: LayoutSpec) -> bool:
+        """Whether the arm, within its current joint limits (a fault's included), can put the cup on the item.
+
+        Inverse kinematics on ``reach_chains[robot]`` (a ``robots.chain.Chain`` and the tool column pointing
+        out), from the current posture and the first one seen; the result is kept ``reach_memo_s`` seconds.
+        """
+        rid = robot.machine_id
+        o = self._obs.get(rid)
+        if rid not in self.reach_chains or o is None or o.get("q") is None or o.get("q_lower") is None:
+            return True
+        chain, axis = self.reach_chains[rid]
+        top = item_top(it)
+        b = self._bin_of(robot, it, layout)
+        lean = self._lean(b, top) if b is not None else None
+        n = np.asarray(lean if lean is not None else it.get("normal", (0.0, 0.0, 1.0)), float)
+        lo, hi = np.asarray(o["q_lower"], float), np.asarray(o["q_upper"], float)
+        key = (rid, *np.round(top, 2), *np.round(n, 1), *np.round(lo, 2), *np.round(hi, 2))
+        hit = self._reach_memo.get(key)
+        if hit is not None and self._now - hit[1] < self.reach_memo_s:
+            return hit[0]
+        q = np.asarray(o["q"], float)
+        first = self._first_q.setdefault(rid, q.copy())
+        tol = 1.0 - math.cos(math.radians(self.reach_axis_tol_deg))
+        ok = chain.reach(top, -n, lo, hi, [q, first], axis=axis, axis_tol=tol, iters=120).q is not None
+        self._reach_memo[key] = (ok, self._now)
+        return ok
 
     def _unpickable(self, robot: MachineSpec, it: Mapping[str, Any], layout: LayoutSpec) -> str:
         """Why ``_key`` refused an item."""
@@ -226,11 +263,13 @@ class LocalPickPlace(ScriptedPickPlace):
         Uses the same tests as the choice, so a diagnosis cannot drift from what the robot does. Reasons:
         ``taken`` (another robot's claim), ``skipped`` (it failed to grip it recently), ``placed``,
         ``not_on_pick_machine``, ``outside_reach`` (outside the reach margin), ``short_window`` (too little
-        belt left in reach), ``tilted`` (top face too steep for the cup),
+        belt left in reach), ``tilted`` (top face too steep for the cup), ``kinematically_out`` (no joint
+        angles within the current limits reach it; only with ``reach_chains``),
         ``covered`` (another item rests on it).
         """
         spec = layout.machine(robot)
         items: Mapping[int, Mapping[str, Any]] = obs.get("items", {})
+        self._obs[robot] = obs
         taken = {c for r, c in self._claims.items() if r != robot}
         return {
             int(i): self._judge(spec, int(i), it, items, layout, taken)[0] or "pickable"

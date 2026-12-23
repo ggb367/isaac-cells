@@ -294,8 +294,8 @@ def _observe_robot(plant: SimPlant, spec: MachineSpec) -> Observation:
                 }
     return {
         "q": r.joint_positions(),
-        "q_lower": r.joint_limits()[0],
-        "q_upper": r.joint_limits()[1],
+        "q_lower": r.effective_limits()[0],  # a fault's limits included
+        "q_upper": r.effective_limits()[1],
         "qd": r.joint_velocities(),
         "tool_position": tool.position,
         "base_position": (spec.pose.x, spec.pose.y, spec.pose.z),
