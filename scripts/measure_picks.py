@@ -52,6 +52,7 @@ ap.add_argument(
 )
 ap.add_argument("--fault-robots", type=int, default=1, help="how many robots get the fault (first ones)")
 ap.add_argument("--fault-seed", type=int, default=0, help="seed of the sampled fault")
+ap.add_argument("--kinematic-choice", action="store_true", help="robots skip items their arm cannot reach")
 ap.add_argument("--mount", type=float, default=None, help="robot pedestal height (m)")
 ap.add_argument("--diagnose-every", type=float, default=0.5, help="seconds between idle diagnoses (0: off)")
 a = ap.parse_args()
@@ -177,6 +178,8 @@ fk_error = {r: check(chains[r], world.robots[r]) for r in robots}
 home = {r: np.array(world.robots[r].model.home) for r in robots}
 # the tool axis that points out of the flange: the one pointing down at home ("tool pointing down")
 out_axis = {r: int(np.argmin(chains[r].fk(home[r])[2, :3])) for r in robots}
+if a.kinematic_choice:  # the robots choose only items their arm reaches within its current (faulted) limits
+    picker.reach_chains = {r: (chains[r], out_axis[r]) for r in robots}
 # idle diagnosis: each sample of an idle robot is charged to one cause, the best for any item it could really
 # reach (a kinematic solution with the cup along the face normal, inside the joint limits; collisions ignored)
 PRIORITY = (
@@ -185,6 +188,7 @@ PRIORITY = (
     "skipped",
     "taken",
     "tilted",
+    "kinematically_out",
     "outside_reach",
     "short_window",
     "placed",
@@ -578,6 +582,7 @@ with out.open("w") as f:
                 "lean_within": picker.lean_within,
                 "fault": a.fault,
                 "fault_seed": a.fault_seed,
+                "kinematic_choice": a.kinematic_choice,
                 "faults": faults,
                 "physics_dt": cfg.physics_dt,
                 "control_period": picker.period,
